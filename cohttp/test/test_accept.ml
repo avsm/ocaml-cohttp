@@ -73,6 +73,8 @@ let valid_media_ranges =
     ("*/*;qu=\"\\\"\"", [ (1000, (A.AnyMedia, [ ("qu", "\"") ])) ]);
     ( "*/*;f=\";q=0,text/plain\"",
       [ (1000, (A.AnyMedia, [ ("f", ";q=0,text/plain") ])) ] );
+    ( "*/*;f=\"\\\"suffix\"",
+      [ (1000, (A.AnyMedia, [ ("f", "\"suffix") ])) ] );
   ]
 
 let invalid_media_ranges = [ ("*/*;q=.", Parsing.Parse_error) ]
@@ -170,6 +172,22 @@ let valid_languages_suite =
   in
   suite_of A.languages t_languages valid_languages
 
+let large_quoted_media_range () =
+  let quote_count = 20000 in
+  let input = Buffer.create ((quote_count * 2) + 16) in
+  Buffer.add_string input "*/*;f=\"";
+  for _ = 1 to quote_count do
+    Buffer.add_string input "\\\""
+  done;
+  Buffer.add_char input '"';
+  match A.media_ranges (Some (Buffer.contents input)) with
+  | [ (1000, (A.AnyMedia, [ ("f", value) ])) ] ->
+      Alcotest.(check int) "quoted value length" quote_count (String.length value);
+      String.iter
+        (fun c -> Alcotest.(check char) "quoted value character" '"' c)
+        value
+  | _ -> Alcotest.fail "large quoted media range parsed unexpectedly"
+
 let () = Printexc.record_backtrace true
 
 let () =
@@ -182,4 +200,5 @@ let () =
       ("valid string to charset", valid_charsets_suite);
       ("valid string to encoding", valid_encodings_suite);
       ("valid string to language", valid_languages_suite);
+      ("large quoted media range", [ ("buffered", `Slow, large_quoted_media_range) ]);
     ]

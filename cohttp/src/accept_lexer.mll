@@ -27,11 +27,15 @@ rule header_value = parse
   | ';' { SEMI }
   | ',' { COMMA }
   | '=' { EQUAL }
-  | '\"' { QS (List.fold_right (^) (qs [] lexbuf) "") }
+  | '\"' {
+      let value = Buffer.create 32 in
+      qs value lexbuf;
+      QS (Buffer.contents value)
+    }
   | (token)+ as tok { TOK tok }
   | ' ' { header_value lexbuf }
   | eof { EOI }
-and qs sl = parse
-  | "\\\"" { qs ("\""::sl) lexbuf }
-  | "\"" { sl }
-  | [^'"']+ as s { qs (s::sl) lexbuf }
+and qs value = parse
+  | "\\\"" { Buffer.add_char value '\"'; qs value lexbuf }
+  | "\"" { () }
+  | [^'"']+ as s { Buffer.add_string value s; qs value lexbuf }
