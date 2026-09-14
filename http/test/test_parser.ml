@@ -281,6 +281,10 @@ let parse_chunk_lengths () =
     (run_parser "abc\r12");
   [%test_result: parse_res]
     ~expect:(`Msg "Invalid chunk_length character '\\n'") (run_parser "abc\n12");
+  [%test_result: parse_res] ~expect:(`Msg "Chunk size is empty")
+    (run_parser "\r\n");
+  [%test_result: parse_res] ~expect:(`Msg "Chunk size is empty")
+    (run_parser ";extension\r\n");
   [%test_result: parse_res] ~expect:`Partial (run_parser "121");
   [%test_result: parse_res] ~expect:`Partial (run_parser "121\r")
 

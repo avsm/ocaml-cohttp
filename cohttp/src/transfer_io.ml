@@ -23,6 +23,14 @@ module Make (IO : S.IO) = struct
   type writer = string -> unit IO.t
 
   module Chunked = struct
+    let malformed state message =
+      state := `Malformed message;
+      failwith ("Malformed chunked body: " ^ message)
+
+    let truncated state =
+      state := `Truncated;
+      raise End_of_file
+
     let remaining_length chunk remaining =
       let read_len = Int64.of_int (String.length chunk) in
       Int64.sub remaining read_len
@@ -32,46 +40,47 @@ module Make (IO : S.IO) = struct
       let len = min size max_read_len in
       read ic (Int64.to_int len)
 
-    let rec junk_until_empty_line ic =
+    let rec junk_until_empty_line state ic =
       read_line ic >>= function
-      | None | Some "" -> return Done
-      | Some _trailer -> junk_until_empty_line ic
+      | None -> truncated state
+      | Some "" -> return ()
+      | Some _trailer -> junk_until_empty_line state ic
 
-    let read ~remaining ic () =
-      (* read between 0 and 32Kbytes of a chunk *)
-      let read_chunk_fragment () =
-        read_chunk ic !remaining >>= fun chunk ->
-        remaining := remaining_length chunk !remaining;
-        (if !remaining = 0L (* End_of_chunk *) then read_line ic
-           (* Junk the CRLF at end of chunk *)
-         else return None)
-        >>= fun _ -> return chunk
-      in
-      if !remaining = 0L then
-        (* Beginning of a chunk: read chunk size, read up to 32K bytes *)
-        read_line ic >>= function
-        | None -> return Done
-        | Some chunk_size_hex -> (
-            match
-              Http.Private.Parser.parse_chunk_length (chunk_size_hex ^ "\r\n")
-            with
-            | Error Partial ->
-                assert false
-                (* this branch will never be reached here since we feed the full line *)
-            | Error (Msg _) -> return Done
-            | Ok (0L, _consumed) ->
-                (* TODO: Trailer header support *)
-                junk_until_empty_line ic
-            | Ok (count, _consumed) -> (
-                remaining := count;
-                read_chunk_fragment () >>= function
-                | "" -> return Done (* 0 bytes read means EOF *)
-                | buf -> return (Chunk buf)))
-      else
-        (* Middle of a chunk, read up to 32K bytes *)
-        read_chunk_fragment () >>= function
-        | "" -> return Done (* 0 bytes read means EOF *)
-        | buf -> return (Chunk buf)
+    let read ~remaining ~state ic () =
+      match !state with
+      | `Done -> return Done
+      | `Malformed message -> malformed state message
+      | `Truncated -> truncated state
+      | `Active ->
+        let read_chunk_fragment () =
+          read_chunk ic !remaining >>= fun chunk ->
+          if String.length chunk = 0 then truncated state;
+          remaining := remaining_length chunk !remaining;
+          if !remaining = 0L then
+            read_line ic >>= function
+            | Some "" -> return chunk
+            | None -> truncated state
+            | Some _ -> malformed state "missing CRLF after chunk data"
+          else return chunk
+        in
+        if !remaining = 0L then
+          read_line ic >>= function
+          | None -> truncated state
+          | Some chunk_size_hex -> (
+              match
+                Http.Private.Parser.parse_chunk_length
+                  (chunk_size_hex ^ "\r\n")
+              with
+              | Error Partial -> malformed state "truncated chunk-size line"
+              | Error (Msg message) -> malformed state message
+              | Ok (0L, _consumed) ->
+                  junk_until_empty_line state ic >>= fun () ->
+                  state := `Done;
+                  return Done
+              | Ok (count, _consumed) -> (
+                  remaining := count;
+                  read_chunk_fragment () >>= fun buf -> return (Chunk buf)))
+        else read_chunk_fragment () >>= fun buf -> return (Chunk buf)
 
     let write oc buf =
       let len = String.length buf in
@@ -116,7 +125,8 @@ module Make (IO : S.IO) = struct
   let write_and_flush fn oc buf = fn oc buf >>= fun () -> IO.flush oc
 
   let make_reader = function
-    | Chunked -> Chunked.read ~remaining:(ref 0L)
+    | Chunked -> Chunked.read ~remaining:(ref 0L) ~state:(ref `Active)
+    | Fixed len when len < 0L -> invalid_arg "Negative fixed transfer length"
     | Fixed len -> Fixed.read ~remaining:(ref len)
     | Unknown -> Unknown.read
 
@@ -124,6 +134,9 @@ module Make (IO : S.IO) = struct
     if String.length s = 0 then return () else writer io s
 
   let make_writer ~flush mode =
+    (match mode with
+    | Fixed len when len < 0L -> invalid_arg "Negative fixed transfer length"
+    | Chunked | Fixed _ | Unknown -> ());
     let write =
       match mode with
       | Chunked -> Chunked.write

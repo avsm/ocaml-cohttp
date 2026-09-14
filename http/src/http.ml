@@ -1190,6 +1190,7 @@ module Parser = struct
     let stop = ref false in
     let state = ref `Ok in
     let count = ref 0 in
+    let digits = ref 0 in
     let processing_chunk = ref true in
     let in_chunk_extension = ref false in
     while not !stop do
@@ -1205,12 +1206,15 @@ module Parser = struct
         incr count;
         match ch with
         | '0' .. '9' as ch when !processing_chunk ->
+            incr digits;
             let curr = Int64.of_int (Char.code ch - Char.code '0') in
             length := (!length lsl 4) lor curr
         | 'a' .. 'f' as ch when !processing_chunk ->
+            incr digits;
             let curr = Int64.of_int (Char.code ch - Char.code 'a' + 10) in
             length := (!length lsl 4) lor curr
         | 'A' .. 'F' as ch when !processing_chunk ->
+            incr digits;
             let curr = Int64.of_int (Char.code ch - Char.code 'A' + 10) in
             length := (!length lsl 4) lor curr
         | ';' when not !in_chunk_extension ->
@@ -1221,7 +1225,10 @@ module Parser = struct
           ->
             ()
         | '\r' ->
-            if Source.is_empty source then (
+            if !digits = 0 then (
+              stop := true;
+              state := `Missing_length)
+            else if Source.is_empty source then (
               stop := true;
               state := `Partial)
             else if Source.get source 0 = '\n' then (
@@ -1248,6 +1255,7 @@ module Parser = struct
     | `Partial -> raise_notrace Partial
     | `Expected_newline -> raise_notrace (Msg "Expected_newline")
     | `Chunk_too_big -> raise_notrace (Msg "Chunk size is too large")
+    | `Missing_length -> raise_notrace (Msg "Chunk size is empty")
     | `Invalid_char ch ->
         raise_notrace
           (Msg (Printf.sprintf "Invalid chunk_length character %C" ch))
