@@ -389,6 +389,12 @@ module Header : sig
     val caseless_equal : string -> string -> bool
     (** [caseless_equal a b] must be equivalent to
         [String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)]. *)
+
+    val is_valid_name : string -> bool
+    (** Whether a string is a valid HTTP field name. *)
+
+    val is_valid_value : string -> bool
+    (** Whether a string is a valid HTTP field value. *)
   end
 end
 
@@ -492,6 +498,13 @@ module Response : sig
 end
 
 module Private : sig
+  module Syntax : sig
+    val is_method : string -> bool
+    val is_request_target : string -> bool
+    val is_field_name : string -> bool
+    val is_field_value : string -> bool
+  end
+
   module Parser : sig
     (** Attempts to parse a buffer into a HTTP request. If successful, it
         returns the parsed request and an offset value that indicates the

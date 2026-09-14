@@ -18,8 +18,12 @@
 
 let split_header str =
   match Stringext.split ~max:2 ~on:':' str with
-  | [ x; y ] -> [ x; String.trim y ]
-  | x -> x
+  | [ name; value ] when Http.Header.Private.is_valid_name name ->
+      if Http.Header.Private.is_valid_value value then
+        Ok (name, String.trim value)
+      else Error "Invalid HTTP header value"
+  | [ _; _ ] -> Error "Invalid HTTP header name"
+  | _ -> Error "Malformed HTTP header line"
 
 module Make (IO : S.IO) = struct
   open IO
@@ -29,11 +33,13 @@ module Make (IO : S.IO) = struct
     (* consume also trailing "^\r\n$" line *)
     let rec parse_headers' headers =
       read_line ic >>= function
-      | Some "" | None -> return headers
+      | Some "" -> return (Ok headers)
+      | None -> return (Error "Unexpected end of HTTP headers")
       | Some line -> (
           match split_header line with
-          | [ hd; tl ] -> parse_headers' (Header.add headers hd tl)
-          | _ -> return headers)
+          | Ok (name, value) ->
+              parse_headers' (Header.add headers name value)
+          | Error _ as error -> return error)
     in
     parse_headers' (Header.init ())
 

@@ -1,5 +1,13 @@
 ## dev
 
+- http, cohttp: reject invalid request methods, request targets, and header
+  fields during parsing and serialisation. Response parsing now reports
+  malformed status codes and header blocks as invalid instead of raising or
+  accepting a partial header block.
+
+- http: consistently read the empty CRLF line that terminates a header block
+  when it crosses a byte-buffer refill boundary.
+
 - cohttp-eio: a body chunk (request or response) handed to the reader in
   several `single_read` calls now continues from the position already
   delivered. The second and later partial deliveries used to copy from

@@ -48,13 +48,15 @@ module M = struct
           x.pos <- x.pos + 1
         done;
         let l =
-          if x.pos > 0 && x.str.[x.pos - 1] = '\r' then x.pos - start - 1
-          else x.pos - start
+          if x.pos > start && x.str.[x.pos - 1] = '\r' then
+            Some (x.pos - start - 1)
+          else None
         in
-        let s = String.sub x.str start l in
         x.pos <- x.pos + 1;
-        Some s
-      with _ -> Some (read_rest x)
+        Option.map (fun l -> String.sub x.str start l) l
+      with Invalid_argument _ ->
+        x.pos <- x.len;
+        None
     else None
 
   let read_line x = return (read_line' x)

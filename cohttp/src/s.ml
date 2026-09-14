@@ -45,9 +45,8 @@ module type IO = sig
     ic -> f:(string -> pos:int -> len:int -> 'a * int) -> 'a
 
   val read_line : ic -> string option t
-  (** [read_line ic] will read a single line terminated by CR or CRLF from the
-      input channel [ic]. It returns {!None} if EOF or other error condition is
-      reached. *)
+  (** [read_line ic] reads a line terminated by CRLF. It returns {!None} if EOF,
+      a malformed line ending, or another error condition is reached. *)
 
   val read : ic -> int -> string t
   (** [read ic len] will block until a maximum of [len] characters are read from

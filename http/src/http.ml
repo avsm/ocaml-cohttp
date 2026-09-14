@@ -1,3 +1,37 @@
+module Syntax = struct
+  let[@inline always] is_tchar = function
+    | '0' .. '9'
+    | 'a' .. 'z'
+    | 'A' .. 'Z'
+    | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_'
+    | '`' | '|' | '~' ->
+        true
+    | _ -> false
+
+  let for_all f s =
+    let rec loop i = i = String.length s || (f s.[i] && loop (i + 1)) in
+    loop 0
+
+  let is_method s = String.length s > 0 && for_all is_tchar s
+
+  let is_request_target_char c =
+    let code = Char.code c in
+    code > 0x20 && code <> 0x7f
+
+  let is_request_target s =
+    String.length s > 0 && for_all is_request_target_char s
+
+  let is_field_name s = String.length s > 0 && for_all is_tchar s
+
+  let is_field_value_char = function
+    | ' ' | '\t' -> true
+    | c ->
+        let code = Char.code c in
+        code >= 0x21 && code <> 0x7f
+
+  let is_field_value s = for_all is_field_value_char s
+end
+
 module Transfer = struct
   type encoding = Chunked | Fixed of int64 | Unknown
 
@@ -61,6 +95,9 @@ module Header = struct
           i' = len || byte_loop a b i' len
         in
         word_loop a b 0 len
+
+    let is_valid_name = Syntax.is_field_name
+    let is_valid_value = Syntax.is_field_value
   end
 
   let caseless_equal = Private.caseless_equal
@@ -184,9 +221,16 @@ module Header = struct
   let of_list h = List.rev h
   let to_list h = List.rev h
 
+  let validate k v =
+    if not (Private.is_valid_name k) then
+      invalid_arg (Printf.sprintf "Invalid HTTP header name: %S" k);
+    if not (Private.is_valid_value v) then
+      invalid_arg (Printf.sprintf "Invalid HTTP header value for %S" k)
+
   let to_lines (h : t) =
     let b = Buffer.create 128 in
     let header_line k v =
+      validate k v;
       Buffer.clear b;
       Buffer.add_string b k;
       Buffer.add_string b ": ";
@@ -197,13 +241,17 @@ module Header = struct
     List.fold_left (fun acc (k, v) -> header_line k v :: acc) [] h
 
   let to_frames h =
-    let to_frame k v = String.concat ": " [ k; v ] in
+    let to_frame k v =
+      validate k v;
+      String.concat ": " [ k; v ]
+    in
     List.fold_left (fun acc (k, v) -> to_frame k v :: acc) [] h
 
   let to_string h =
     let b = Buffer.create 128 in
     to_list h
     |> List.iter (fun (k, v) ->
+        validate k v;
         Buffer.add_string b k;
         Buffer.add_string b ": ";
         Buffer.add_string b v;
@@ -848,14 +896,7 @@ module Response = struct
 end
 
 module Parser = struct
-  let[@inline always] is_tchar = function
-    | '0' .. '9'
-    | 'a' .. 'z'
-    | 'A' .. 'Z'
-    | '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_'
-    | '`' | '|' | '~' ->
-        true
-    | _ -> false
+  let is_tchar = Syntax.is_tchar
 
   module Source = struct
     type t = { buffer : string; mutable pos : int; upper_bound : int }
@@ -1007,7 +1048,8 @@ module Parser = struct
 
   let meth source =
     let token = token source in
-    Method.of_string token
+    if Syntax.is_method token then Method.of_string token
+    else raise_notrace (Msg "Invalid HTTP method")
 
   let version_source source =
     string "HTTP/1." source;
@@ -1034,6 +1076,15 @@ module Parser = struct
       done;
       let pos = Source.index source '\r' in
       if pos = -1 then raise_notrace Partial
+      else if
+        not
+          (let rec valid i =
+             i = pos
+             || (Syntax.is_field_value_char (Source.get_unsafe source i)
+                && valid (i + 1))
+           in
+           valid 0)
+      then raise_notrace (Msg "Invalid Header Value")
       else
         let v = Source.to_string_trim source ~pos:0 ~len:pos in
         Source.advance_unsafe source pos;
@@ -1130,6 +1181,8 @@ module Parser = struct
   let[@warning "-3"] request source =
     let meth = meth source in
     let path = token source in
+    if not (Syntax.is_request_target path) then
+      raise_notrace (Msg "Invalid request target");
     let version = version source in
     let headers = headers source in
     { Request.headers; meth; resource = path; version }
@@ -1152,4 +1205,5 @@ end
 
 module Private = struct
   module Parser = Parser
+  module Syntax = Syntax
 end

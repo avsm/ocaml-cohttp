@@ -464,7 +464,9 @@ let large_header () =
   HIO.write h obuf;
   let ibuf = Buffer.contents obuf in
   let sbuf = String_io.open_in ibuf in
-  Alcotest.check t_header "large_header" (HIO.parse sbuf) h
+  match HIO.parse sbuf with
+  | Ok parsed -> Alcotest.check t_header "large_header" parsed h
+  | Error reason -> Alcotest.fail reason
 
 let () = Printexc.record_backtrace true
 

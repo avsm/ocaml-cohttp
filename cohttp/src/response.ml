@@ -73,6 +73,14 @@ module Make (IO : S.IO) = struct
 
   open IO
 
+  let is_status_code code =
+    let rec loop i =
+      i = String.length code
+      ||
+      match code.[i] with '0' .. '9' -> loop (i + 1) | _ -> false
+    in
+    String.length code = 3 && loop 0
+
   let parse_response_fst_line ic =
     let open Code in
     read_line ic >>= function
@@ -81,7 +89,11 @@ module Make (IO : S.IO) = struct
         | version_raw :: code_raw :: _ -> (
             match version_of_string version_raw with
             | (`HTTP_1_0 | `HTTP_1_1) as v ->
-                return (`Ok (v, status_of_code (int_of_string code_raw)))
+                if is_status_code code_raw then
+                  return (`Ok (v, status_of_code (int_of_string code_raw)))
+                else
+                  return
+                    (`Invalid ("Malformed response status: " ^ code_raw))
             | `Other _ ->
                 return (`Invalid ("Malformed response version: " ^ version_raw))
             )
@@ -95,24 +107,26 @@ module Make (IO : S.IO) = struct
     | `Eof -> return `Eof
     | `Invalid _reason as r -> return r
     | `Ok (version, status) ->
-        Header_IO.parse ic >>= fun headers ->
-        return (`Ok { headers; version; status })
+        Header_IO.parse ic >>= function
+        | Ok headers -> return (`Ok { headers; version; status })
+        | Error reason -> return (`Invalid reason)
 
   let make_body_reader t ic = Transfer_IO.make_reader (encoding t) ic
   let read_body_chunk = Transfer_IO.read
 
   let write_header res oc =
-    write oc
-      (Printf.sprintf "%s %s\r\n"
-         (Code.string_of_version res.version)
-         (Code.string_of_status res.status))
-    >>= fun () ->
     let headers =
       if allowed_body res then
         Header.add_transfer_encoding res.headers (encoding res)
       else res.headers
     in
-    Header_IO.write headers oc
+    let header_block = Header.to_string headers in
+    let response_line =
+      Printf.sprintf "%s %s\r\n"
+        (Code.string_of_version res.version)
+        (Code.string_of_status res.status)
+    in
+    write oc response_line >>= fun () -> write oc header_block
 
   let make_body_writer ~flush t oc =
     Transfer_IO.make_writer ~flush (encoding t) oc

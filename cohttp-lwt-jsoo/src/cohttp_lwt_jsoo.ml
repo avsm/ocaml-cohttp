@@ -60,6 +60,11 @@ end
 
 module Header_io = Cohttp.Private.Header_io.Make (IO)
 
+let parse_headers raw_headers =
+  Header_io.parse (String_io.open_in (raw_headers ^ "\r\n\r\n")) >>= function
+  | Ok headers -> Lwt.return headers
+  | Error reason -> Lwt.fail_with reason
+
 module Body_builder (P : Params) = struct
   let src = Logs.Src.create "cohttp.lwt.jsoo" ~doc:"Cohttp Lwt JSOO module"
 
@@ -245,10 +250,9 @@ module Make_client_async (P : Params) = Make_api (struct
                  * guff here.  It'll compile and crash in the browser! *)
                 (* (re-)construct the response *)
                 let resp_headers = Js.to_string xml##getAllResponseHeaders in
-                let channel = String_io.open_in resp_headers in
                 let response =
                   Lwt.(
-                    Header_io.parse channel >|= fun resp_headers ->
+                    parse_headers resp_headers >|= fun resp_headers ->
                     Cohttp.Response.make ~version:`HTTP_1_1
                       ~status:(C.Code.status_of_code xml##.status)
                       ~encoding:(CLB.transfer_encoding body)
@@ -330,7 +334,7 @@ module Make_client_sync (P : Params) = Make_api (struct
     let body = Bb.construct_body xml in
     (* (re-)construct the response *)
     let resp_headers = Js.to_string xml##getAllResponseHeaders in
-    Header_io.parse (String_io.open_in resp_headers) >>= fun resp_headers ->
+    parse_headers resp_headers >>= fun resp_headers ->
     let response =
       Response.make ~version:`HTTP_1_1
         ~status:(Cohttp.Code.status_of_code xml##.status)
