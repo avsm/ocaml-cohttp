@@ -348,6 +348,37 @@ let transfer_encoding_tests () =
   let sh = H.get_multi_concat h "transfer-encoding" in
   aeso "transfer_encoding_get_is_ordered" (Some "gzip,chunked") sh
 
+let clean_dup_tests () =
+  let headers =
+    H.of_list
+      [
+        ("transfer-encoding", "gzip");
+        ("Host", "first.example");
+        ("Set-Cookie", "first=1");
+        ("connection", "keep-alive");
+        ("HOST", "last.example");
+        ("Transfer-Encoding", "chunked");
+        ("set-cookie", "second=2");
+      ]
+  in
+  aessl "clean_dup preserves ordering and Set-Cookie fields"
+    [
+      ("Transfer-Encoding", "gzip,chunked");
+      ("Set-Cookie", "first=1");
+      ("connection", "keep-alive");
+      ("HOST", "last.example");
+      ("set-cookie", "second=2");
+    ]
+    H.(to_list (clean_dup headers))
+
+let clean_dup_many_distinct_headers () =
+  let size = 20000 in
+  let headers =
+    List.init size (fun n -> ("x-header-" ^ string_of_int n, string_of_int n))
+    |> H.of_list |> H.clean_dup |> H.to_list
+  in
+  aei "clean_dup handles many distinct headers" size (List.length headers)
+
 let serialization_rejects_invalid_syntax () =
   let rejects name headers serialize =
     Alcotest.check Alcotest.bool name true
@@ -402,6 +433,8 @@ let tests =
       ("Header.update_all", `Quick, update_all_tests);
       ("many headers", `Slow, many_headers);
       ("transfer encoding is in correct order", `Quick, transfer_encoding_tests);
+      ("clean duplicate headers", `Quick, clean_dup_tests);
+      ("clean many distinct headers", `Slow, clean_dup_many_distinct_headers);
       ( "serialization rejects invalid syntax",
         `Quick,
         serialization_rejects_invalid_syntax );

@@ -299,26 +299,44 @@ module Header = struct
       RFC7230§3.2.2} and can appear multiple times in a response message.
   *)
   let clean_dup (h : t) : t =
-    let add h k v =
-      if is_set_cookie k then (k, v) :: h
-      else
-        let to_add = ref false in
-        let rec loop = function
-          | [] ->
-              to_add := true;
-              []
-          | (k', v') :: hs ->
-              if caseless_equal k k' then
-                if is_header_with_list_value k then (k, v' ^ "," ^ v) :: hs
-                else (
-                  to_add := true;
-                  hs)
-              else (k', v') :: loop hs
-        in
-        let h = loop h in
-        if !to_add then (k, v) :: h else h
+    let ordered = List.rev h in
+    let selected = Hashtbl.create (List.length ordered) in
+    List.iteri
+      (fun position (k, v) ->
+        if not (is_set_cookie k) then
+          let canonical = String.lowercase_ascii k in
+          if is_header_with_list_value canonical then
+            match Hashtbl.find_opt selected canonical with
+            | Some (`List (first_position, _, values)) ->
+                Buffer.add_char values ',';
+                Buffer.add_string values v;
+                Hashtbl.replace selected canonical
+                  (`List (first_position, k, values))
+            | _ ->
+                let values = Buffer.create (String.length v) in
+                Buffer.add_string values v;
+                Hashtbl.replace selected canonical (`List (position, k, values))
+          else Hashtbl.replace selected canonical (`Single (position, k, v)))
+      ordered;
+    let rec emit position acc = function
+      | [] -> acc
+      | ((k, _) as header) :: rest ->
+          if is_set_cookie k then emit (position + 1) (header :: acc) rest
+          else
+            let canonical = String.lowercase_ascii k in
+            let acc =
+              match Hashtbl.find selected canonical with
+              | `List (selected_position, selected_key, values)
+                when position = selected_position ->
+                  (selected_key, Buffer.contents values) :: acc
+              | `Single (selected_position, selected_key, selected_value)
+                when position = selected_position ->
+                  (selected_key, selected_value) :: acc
+              | _ -> acc
+            in
+            emit (position + 1) acc rest
     in
-    List.rev h |> List.fold_left (fun acc (k, v) -> add acc k v) []
+    emit 0 [] ordered
 
   let get_multi_concat ?(list_value_only = false) h k : string option =
     if (not list_value_only) || is_header_with_list_value k then
