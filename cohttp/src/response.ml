@@ -108,7 +108,10 @@ module Make (IO : S.IO) = struct
     | `Invalid _reason as r -> return r
     | `Ok (version, status) ->
         Header_IO.parse ic >>= function
-        | Ok headers -> return (`Ok { headers; version; status })
+        | Ok headers -> (
+            match Header.get_transfer_encoding_result headers with
+            | Ok _ -> return (`Ok { headers; version; status })
+            | Error reason -> return (`Invalid reason))
         | Error reason -> return (`Invalid reason)
 
   let make_body_reader t ic = Transfer_IO.make_reader (encoding t) ic
@@ -120,6 +123,9 @@ module Make (IO : S.IO) = struct
         Header.add_transfer_encoding res.headers (encoding res)
       else res.headers
     in
+    (match Header.get_transfer_encoding_result headers with
+    | Ok _ -> ()
+    | Error msg -> invalid_arg msg);
     let header_block = Header.to_string headers in
     let response_line =
       Printf.sprintf "%s %s\r\n"

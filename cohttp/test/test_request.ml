@@ -80,8 +80,8 @@ let encoding_both_headers () =
       (Uri.of_string "http://someuri.com")
   in
   Alcotest.check t_encoding
-    "body encoding with content-length and transfer-encoding headers."
-    (r |> Request.encoding) Chunked
+    "ambiguous content-length and transfer-encoding headers"
+    (r |> Request.encoding) Unknown
 
 let encoding_header_opt_argument () =
   let r =
@@ -118,6 +118,27 @@ let parse_request_uri_ r (expected : Uri.t Parse_result.t) name =
     >>= fun (result : Http.Request.t Parse_result.t) ->
     let uri = Parse_result.map result ~f:Request.uri in
     return @@ Alcotest.check t_parse_result_uri name uri expected)
+
+let invalid_request_framing () =
+  List.iter
+    (fun request ->
+      let input = String_io.open_in request in
+      let rejects () =
+        match StringRequest.read input with
+        | `Invalid _ -> ()
+        | `Eof -> Alcotest.fail "unexpected EOF"
+        | `Ok _ -> Alcotest.fail "accepted invalid request framing"
+      in
+      rejects ();
+      (* Invalid request headers are not consumed, so a caller cannot reuse the
+         input as though the malformed message had completed successfully. *)
+      rejects ())
+    [
+      "POST / HTTP/1.1\r\nContent-Length: -1\r\n\r\n";
+      "POST / HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n";
+      "POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\
+       Content-Length: 1\r\n\r\n";
+    ]
 
 let bad_request = `Invalid "bad request URI"
 
@@ -333,6 +354,22 @@ let invalid_request_syntax () =
     (make `GET "/"
        (Header.of_list [ ("X-Test", "safe\r\nX-Injected: 1") ]))
 
+let invalid_outbound_framing () =
+  let make headers : Cohttp.Request.t =
+    { headers; meth = `POST; resource = "/"; version = `HTTP_1_1 }
+  in
+  rejects_invalid_request
+    (make (Header.of_list [ ("content-length", "-1") ]));
+  rejects_invalid_request
+    (make
+       (Header.of_list
+          [ ("transfer-encoding", "chunked"); ("content-length", "1") ]));
+  Alcotest.check_raises "negative explicit body length"
+    (Invalid_argument "negative request body length") (fun () ->
+      Cohttp.Request.make_for_client ~body_length:(-1L) `POST
+        (Uri.of_string "http://someuri.com")
+      |> ignore)
+
 let null_content_length_header () =
   let output = Buffer.create 1024 in
   let () =
@@ -394,6 +431,10 @@ let () =
             `Quick,
             useless_null_content_length_header );
           ("reject invalid request syntax", `Quick, invalid_request_syntax);
+          ("reject invalid inbound framing", `Quick, invalid_request_framing);
+          ( "reject invalid outbound framing",
+            `Quick,
+            invalid_outbound_framing );
         ] );
       ( "Parse URI",
         [

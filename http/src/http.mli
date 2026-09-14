@@ -376,7 +376,13 @@ module Header : sig
   val get_transfer_encoding : t -> Transfer.encoding
   (** [get_transfer_encoding h] checks the "content-length", "content-range" and
       "transfer-encoding" headers to infer the transfer encoding. Uses Unknown
-      if nothing is found.*)
+      if nothing is found or the framing headers are invalid. *)
+
+  val get_transfer_encoding_result : t -> (Transfer.encoding, string) result
+  (** [get_transfer_encoding_result h] validates the message framing headers
+      and returns the inferred transfer encoding. It returns [Error _] for an
+      invalid content length, an unsupported transfer coding, or ambiguous
+      framing. *)
 
   val add_transfer_encoding : t -> Transfer.encoding -> t
   val connection : t -> [ `Keep_alive | `Close | `Unknown of string ] option

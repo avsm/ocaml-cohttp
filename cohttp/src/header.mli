@@ -206,6 +206,11 @@ val get_acceptable_charsets : t -> Accept.charset Accept.qlist
 val get_acceptable_encodings : t -> Accept.encoding Accept.qlist
 val get_acceptable_languages : t -> Accept.language Accept.qlist
 val get_transfer_encoding : t -> Transfer.encoding
+
+val get_transfer_encoding_result : t -> (Transfer.encoding, string) result
+(** Validate the message framing headers and return the inferred transfer
+    encoding, or an error for malformed, unsupported, or ambiguous framing. *)
+
 val add_transfer_encoding : t -> Transfer.encoding -> t
 val add_authorization : t -> Auth.credential -> t
 val get_authorization : t -> Auth.credential option

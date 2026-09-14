@@ -348,6 +348,59 @@ let transfer_encoding_tests () =
   let sh = H.get_multi_concat h "transfer-encoding" in
   aeso "transfer_encoding_get_is_ordered" (Some "gzip,chunked") sh
 
+let framing_tests () =
+  let encoding =
+    Alcotest.testable
+      (fun fmt -> function
+        | Http.Transfer.Chunked -> Format.pp_print_string fmt "chunked"
+        | Fixed len -> Format.fprintf fmt "fixed %Ld" len
+        | Unknown -> Format.pp_print_string fmt "unknown")
+      (fun left right -> Http.Transfer.compare_encoding left right = 0)
+  in
+  let accepts name headers expected =
+    let headers = H.of_list headers in
+    match H.get_transfer_encoding_result headers with
+    | Ok actual -> Alcotest.check encoding name expected actual
+    | Error error -> Alcotest.failf "%s: %s" name error
+  in
+  let rejects name headers =
+    let headers = H.of_list headers in
+    (match H.get_transfer_encoding_result headers with
+    | Error _ -> ()
+    | Ok _ -> Alcotest.failf "%s: malformed framing was accepted" name);
+    Alcotest.check encoding (name ^ ": conservative accessor")
+      Http.Transfer.Unknown (H.get_transfer_encoding headers)
+  in
+  accepts "case-insensitive chunked"
+    [ ("transfer-encoding", " Chunked ") ] Http.Transfer.Chunked;
+  accepts "matching content lengths"
+    [ ("content-length", "42"); ("content-length", "042, 42") ]
+    (Http.Transfer.Fixed 42L);
+  rejects "negative content length" [ ("content-length", "-1") ];
+  rejects "non-decimal content length" [ ("content-length", "+1") ];
+  rejects "overflowing content length"
+    [ ("content-length", "9223372036854775808") ];
+  rejects "conflicting content lengths"
+    [ ("content-length", "1"); ("content-length", "2") ];
+  rejects "unsupported transfer coding" [ ("transfer-encoding", "gzip") ];
+  rejects "multiple transfer codings"
+    [ ("transfer-encoding", "gzip, chunked") ];
+  rejects "duplicate chunked codings"
+    [ ("transfer-encoding", "chunked"); ("transfer-encoding", "chunked") ];
+  rejects "empty transfer coding" [ ("transfer-encoding", "chunked,") ];
+  rejects "transfer encoding with content length"
+    [ ("transfer-encoding", "chunked"); ("content-length", "1") ];
+  Alcotest.check_raises "negative explicit transfer length"
+    (Invalid_argument "Negative fixed transfer length") (fun () ->
+      H.add_transfer_encoding (H.init ()) (Http.Transfer.Fixed (-1L)) |> ignore)
+
+let truncated_content_range () =
+  List.iter
+    (fun value ->
+      Alcotest.check Alcotest.(option int64) value None
+        (H.get_content_range (H.of_list [ ("content-range", value) ])))
+    [ "bytes"; "bytes 1"; "bytes 1-"; "bytes 1-2/"; "bytes 2-1/3" ]
+
 let clean_dup_tests () =
   let headers =
     H.of_list
@@ -433,6 +486,8 @@ let tests =
       ("Header.update_all", `Quick, update_all_tests);
       ("many headers", `Slow, many_headers);
       ("transfer encoding is in correct order", `Quick, transfer_encoding_tests);
+      ("message framing", `Quick, framing_tests);
+      ("truncated content range", `Quick, truncated_content_range);
       ("clean duplicate headers", `Quick, clean_dup_tests);
       ("clean many distinct headers", `Slow, clean_dup_many_distinct_headers);
       ( "serialization rejects invalid syntax",

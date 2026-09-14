@@ -148,6 +148,38 @@ let malformed_headers_are_invalid () =
       "HTTP/1.1 200 OK\r\nContent-Length: 0\n\n";
     ]
 
+let malformed_framing_is_invalid () =
+  List.iter
+    (fun response ->
+      match read_response response with
+      | `Invalid _ -> ()
+      | `Eof -> Alcotest.fail "unexpected EOF"
+      | `Ok _ -> Alcotest.fail "accepted malformed response framing")
+    [
+      "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n";
+      "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n";
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n";
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\
+       Content-Length: 1\r\n\r\n";
+    ]
+
+let invalid_outbound_framing () =
+  List.iter
+    (fun headers ->
+      let response : Cohttp.Response.t =
+        { headers = Header.of_list headers; version = `HTTP_1_1; status = `OK }
+      in
+      let output = Buffer.create 128 in
+      match Response_io.write_header response output with
+      | exception Invalid_argument _ ->
+          Alcotest.(check int) "nothing was written" 0 (Buffer.length output)
+      | () -> Alcotest.fail "serialized invalid response framing")
+    [
+      [ ("content-length", "-1") ];
+      [ ("transfer-encoding", "gzip") ];
+      [ ("transfer-encoding", "chunked"); ("content-length", "1") ];
+    ]
+
 let () =
   Alcotest.run "test_response"
     [
@@ -176,5 +208,9 @@ let () =
         [
           ("malformed status", `Quick, malformed_status_is_invalid);
           ("malformed headers", `Quick, malformed_headers_are_invalid);
+          ("malformed framing", `Quick, malformed_framing_is_invalid);
+          ( "reject invalid outbound framing",
+            `Quick,
+            invalid_outbound_framing );
         ] );
     ]

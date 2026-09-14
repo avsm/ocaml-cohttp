@@ -351,52 +351,113 @@ module Header = struct
             (start, fini, total))
       in
       Some (start, fini, total)
-    with Scanf.Scan_failure _ -> None
+    with Scanf.Scan_failure _ | End_of_file -> None
+
+  let parse_content_length headers =
+    let values =
+      get_multi headers "content-length"
+      |> List.map (String.split_on_char ',')
+      |> List.flatten |> List.map String.trim
+    in
+    let is_decimal value =
+      let rec loop i =
+        i = String.length value
+        ||
+        match value.[i] with '0' .. '9' -> loop (i + 1) | _ -> false
+      in
+      String.length value > 0 && loop 0
+    in
+    let parse value =
+      if String.length value > 0 && value.[0] = '-' then
+        Error "Negative Content-Length header"
+      else if not (is_decimal value) then Error "Invalid Content-Length header"
+      else
+        match Int64.of_string_opt value with
+        | Some length -> Ok length
+        | None -> Error "Invalid Content-Length header"
+    in
+    let rec loop expected = function
+      | [] -> Ok expected
+      | value :: rest -> (
+          match parse value with
+          | Error _ as error -> error
+          | Ok length -> (
+              match expected with
+              | None -> loop (Some length) rest
+              | Some expected when Int64.equal expected length ->
+                  loop (Some expected) rest
+              | Some _ -> Error "Conflicting Content-Length headers"))
+    in
+    loop None values
+
+  let content_range_length headers =
+    match get headers "content-range" with
+    | Some range_s -> (
+        match parse_content_range range_s with
+        | Some (start, fini, total) ->
+            if fini < total && start <= fini && 0L <= start && 0L <= total then
+              Some (Int64.add (Int64.sub fini start) 1L)
+            else None
+        | None -> None)
+    | None -> None
 
   (* If we see a "Content-Range" header, than we should limit the
      number of bytes we attempt to read *)
   let get_content_range headers =
-    match get headers "content-length" with
-    | Some clen -> Int64.of_string_opt clen
-    | None -> (
-        match get headers "content-range" with
-        | Some range_s -> (
-            match parse_content_range range_s with
-            | Some (start, fini, total) ->
-                (* some sanity checking before we act on these values *)
-                if fini < total && start <= total && 0L <= start && 0L <= total
-                then
-                  let num_bytes_to_read = Int64.add (Int64.sub fini start) 1L in
-                  Some num_bytes_to_read
-                else None
-            | None -> None)
-        | None -> None)
+    match parse_content_length headers with
+    | Ok (Some length) -> Some length
+    | Error _ -> None
+    | Ok None -> content_range_length headers
 
   let get_connection_close headers =
     match get headers "connection" with Some "close" -> true | _ -> false
 
-  (* Parse the transfer-encoding and content-length headers to
-   * determine how to decode a body *)
+  let parse_transfer_codings headers =
+    let codings =
+      get_multi headers "transfer-encoding"
+      |> List.map (String.split_on_char ',')
+      |> List.flatten |> List.map String.trim
+    in
+    if List.exists (fun coding -> not (Syntax.is_method coding)) codings then
+      Error "Invalid Transfer-Encoding header"
+    else Ok (List.map String.lowercase_ascii codings)
+
+  let get_transfer_encoding_result headers =
+    let has_content_length = mem headers "content-length" in
+    match parse_transfer_codings headers with
+    | Error _ as error -> error
+    | Ok (_ :: _) when has_content_length ->
+        Error "Both Transfer-Encoding and Content-Length headers are present"
+    | Ok [ "chunked" ] -> Ok Transfer.Chunked
+    | Ok (_ :: _) -> Error "Unsupported or ambiguous Transfer-Encoding header"
+    | Ok [] -> (
+        match parse_content_length headers with
+        | Error _ as error -> error
+        | Ok (Some length) -> Ok (Transfer.Fixed length)
+        | Ok None -> (
+            match content_range_length headers with
+            | Some length -> Ok (Transfer.Fixed length)
+            | None -> Ok Transfer.Unknown))
+
   let get_transfer_encoding headers =
-    (* It should actually be [get] as the interesting value is actually the last.*)
-    match
-      get_multi_concat ~list_value_only:true headers "transfer-encoding"
-    with
-    | Some "chunked" -> Transfer.Chunked
-    | Some _ | None -> (
-        match get_content_range headers with
-        | Some len -> Transfer.Fixed len
-        | None -> Transfer.Unknown)
+    match get_transfer_encoding_result headers with
+    | Ok encoding -> encoding
+    | Error _ -> Transfer.Unknown
 
   let add_transfer_encoding headers (enc : Transfer.encoding) =
+    (match enc with
+    | Fixed len when len < 0L -> invalid_arg "Negative fixed transfer length"
+    | Chunked | Fixed _ | Unknown -> ());
     (* Only add a header if one doesn't already exist, e.g. from the app *)
-    match (get_transfer_encoding headers, enc) with
-    | Fixed _, _ (* App has supplied a content length, so use that *)
-    | Chunked, _ ->
-        headers (* TODO: this is a protocol violation *)
-    | Unknown, Chunked -> add headers "transfer-encoding" "chunked"
-    | Unknown, Fixed len -> add headers "content-length" (Int64.to_string len)
-    | Unknown, Unknown -> headers
+    match get_transfer_encoding_result headers with
+    | Error message -> invalid_arg message
+    | Ok current -> (
+        match (current, enc) with
+        | (Fixed _ | Chunked), _ -> headers
+        | Unknown, Chunked -> add headers "transfer-encoding" "chunked"
+        | Unknown, Fixed len ->
+            add headers "content-length" (Int64.to_string len)
+        | Unknown, Unknown -> headers)
 
   let get_location headers =
     match get headers "location" with None -> None | Some u -> Some u
@@ -1203,7 +1264,9 @@ module Parser = struct
       raise_notrace (Msg "Invalid request target");
     let version = version source in
     let headers = headers source in
-    { Request.headers; meth; resource = path; version }
+    match Header.get_transfer_encoding_result headers with
+    | Error msg -> raise_notrace (Msg msg)
+    | Ok _ -> { Request.headers; meth; resource = path; version }
 
   type error = Partial | Msg of string
 

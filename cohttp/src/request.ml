@@ -96,7 +96,8 @@ let make_for_client ?headers ?chunked ?body_length ?absolute_form meth uri =
   let encoding =
     match (chunked, body_length) with
     | Some true, None -> Transfer.Chunked
-    | (None | Some false), Some fixed -> Transfer.Fixed fixed
+    | (None | Some false), Some fixed when fixed >= 0L -> Transfer.Fixed fixed
+    | (None | Some false), Some _ -> invalid_arg "negative request body length"
     | (Some false | None), None -> Transfer.Unknown
     | Some true, Some _ ->
         invalid_arg "cannot set both ?chunked and ?body_length:"
@@ -201,6 +202,9 @@ module Make (IO : S.IO) = struct
       invalid_arg (Printf.sprintf "Invalid HTTP method: %S" meth);
     if not (Http.Private.Syntax.is_request_target resource) then
       invalid_arg (Printf.sprintf "Invalid HTTP request target: %S" resource);
+    (match Header.get_transfer_encoding_result req.headers with
+    | Ok _ -> ()
+    | Error msg -> invalid_arg msg);
     let headers = Header.to_string req.headers in
     let request_line =
       Printf.sprintf "%s %s %s\r\n" meth resource
