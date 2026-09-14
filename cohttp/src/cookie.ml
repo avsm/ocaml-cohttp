@@ -20,6 +20,35 @@ open Sexplib0.Sexp_conv
 type expiration = [ `Session | `Max_age of int64 ] [@@deriving sexp]
 type cookie = string * string [@@deriving sexp]
 
+let is_cookie_octet = function
+  | '\x21' | '\x23' .. '\x2b' | '\x2d' .. '\x3a' | '\x3c' .. '\x5b'
+  | '\x5d' .. '\x7e' ->
+      true
+  | _ -> false
+
+let string_for_all predicate value =
+  let rec loop index =
+    index = String.length value
+    || (predicate value.[index] && loop (index + 1))
+  in
+  loop 0
+
+let validate_cookie (name, value) =
+  if not (Http.Private.Syntax.is_field_name name) then
+    invalid_arg (Printf.sprintf "Invalid cookie name: %S" name);
+  if not (string_for_all is_cookie_octet value) then
+    invalid_arg (Printf.sprintf "Invalid cookie value for %S" name)
+
+let validate_attribute name = function
+  | None -> ()
+  | Some value ->
+      let is_valid c =
+        let code = Char.code c in
+        code >= 0x20 && code < 0x7f && c <> ';'
+      in
+      if not (string_for_all is_valid value) then
+        invalid_arg (Printf.sprintf "Invalid cookie %s attribute" name)
+
 module Set_cookie_hdr = struct
   type t = {
     cookie : cookie;
@@ -38,14 +67,28 @@ module Set_cookie_hdr = struct
   let secure t = t.secure
   let http_only t = t.http_only
 
-  (* Does not check the contents of name or value for ';', ',', '\s', or name[0]='$' *)
   let make ?(expiration = `Session) ?path ?domain ?(secure = false)
       ?(http_only = false) cookie =
+    validate_cookie cookie;
+    validate_attribute "path" path;
+    validate_attribute "domain" domain;
+    (match expiration with
+    | `Max_age age when age < 0L -> invalid_arg "Negative cookie Max-Age"
+    | `Session | `Max_age _ -> ());
     { cookie; expiration; domain; path; secure; http_only }
+
+  let validate c =
+    validate_cookie c.cookie;
+    validate_attribute "path" c.path;
+    validate_attribute "domain" c.domain;
+    match c.expiration with
+    | `Max_age age when age < 0L -> invalid_arg "Negative cookie Max-Age"
+    | `Session | `Max_age _ -> ()
 
   (* TODO: deprecated by RFC 6265 and almost certainly buggy without
      reference to cookie field *)
   let serialize_1_1 c =
+    validate c;
     let attrs = [ "Version=1" ] in
     let attrs = if c.secure then "Secure" :: attrs else attrs in
     let attrs =
@@ -62,6 +105,7 @@ module Set_cookie_hdr = struct
     ("Set-Cookie2", String.concat "; " attrs)
 
   let serialize_1_0 c =
+    validate c;
     let attrs = if c.http_only then [ "httponly" ] else [] in
     let attrs = if c.secure then "secure" :: attrs else attrs in
     let attrs =
@@ -76,8 +120,7 @@ module Set_cookie_hdr = struct
       | `Max_age age -> ("Max-Age=" ^ Int64.to_string age) :: attrs
     in
     let n, c = c.cookie in
-    (* TODO: may be buggy, some UAs will ignore cookie-strings without '='*)
-    let attrs = (n ^ match c with "" -> "" | v -> "=" ^ v) :: attrs in
+    let attrs = (n ^ "=" ^ c) :: attrs in
     ("Set-Cookie", String.concat "; " attrs)
 
   let serialize ?(version = `HTTP_1_0) c =
@@ -89,7 +132,7 @@ module Set_cookie_hdr = struct
   let extract_1_1 _cstr alist = alist
 
   let extract_1_0 cstr alist =
-    let attrs = Stringext.split_trim_left cstr ~on:",;" ~trim:" \t" in
+    let attrs = Stringext.split_trim_left cstr ~on:";" ~trim:" \t" in
     let attrs =
       List.map
         (fun attr ->
@@ -178,5 +221,6 @@ module Cookie_hdr = struct
       (Header.get_multi hdr "cookie")
 
   let serialize cookies =
+    List.iter validate_cookie cookies;
     ("cookie", String.concat "; " (List.map (fun (k, v) -> k ^ "=" ^ v) cookies))
 end
