@@ -1,0 +1,4 @@
+(test
+ (name cohttp_curl_tests)
+ (libraries cohttp_curl http)
+ (package cohttp-curl))

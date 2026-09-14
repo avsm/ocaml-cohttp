@@ -14,6 +14,13 @@ module Private : sig
     val discard : unit t
   end
 
+  module Response_headers : sig
+    type t
+
+    val create : on_response:(Http.Response.t -> unit) -> t
+    val callback : t -> string -> int
+  end
+
   module Source : sig
     type t
 

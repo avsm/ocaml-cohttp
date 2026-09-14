@@ -37,6 +37,104 @@ module Source = struct
             res
 end
 
+module Response_headers = struct
+  type state =
+    | Awaiting_status
+    | Reading_headers of {
+        version : Http.Version.t;
+        status : Http.Status.t;
+        headers : (string * string) list;
+      }
+    | Complete
+    | Failed
+
+  type t = {
+    mutable state : state;
+    on_response : Http.Response.t -> unit;
+  }
+
+  let create ~on_response = { state = Awaiting_status; on_response }
+
+  let strip_crlf line =
+    let length = String.length line in
+    if length >= 2 && line.[length - 2] = '\r' && line.[length - 1] = '\n'
+    then Some (String.sub line 0 (length - 2))
+    else None
+
+  let trim_ows value =
+    let is_ows = function ' ' | '\t' -> true | _ -> false in
+    let length = String.length value in
+    let rec left i =
+      if i < length && is_ows value.[i] then left (i + 1) else i
+    in
+    let rec right i = if i >= 0 && is_ows value.[i] then right (i - 1) else i in
+    let first = left 0 in
+    let last = right (length - 1) in
+    if last < first then "" else String.sub value first (last - first + 1)
+
+  let parse_status_line line =
+    match String.split_on_char ' ' line with
+    | version :: code :: _
+      when Http.Private.Syntax.is_field_value line
+           && String.length version > 5
+           && String.sub version 0 5 = "HTTP/"
+           && String.length code = 3 -> (
+        match int_of_string_opt code with
+        | Some code when code >= 100 && code <= 999 ->
+            Some (Http.Version.of_string version, Http.Status.of_int code)
+        | _ -> None)
+    | _ -> None
+
+  let parse_header line =
+    match Stringext.cut line ~on:":" with
+    | None -> None
+    | Some (name, value) ->
+        let value = trim_ows value in
+        if
+          Http.Private.Syntax.is_field_name name
+          && Http.Private.Syntax.is_field_value value
+        then Some (name, value)
+        else None
+
+  let feed t line =
+    match (t.state, strip_crlf line) with
+    | Failed, _ -> false
+    | _, None -> false
+    | Complete, Some "" -> true
+    | Complete, Some line -> Option.is_some (parse_header line)
+    | Awaiting_status, Some line -> (
+        match parse_status_line line with
+        | None -> false
+        | Some (version, status) ->
+            t.state <- Reading_headers { version; status; headers = [] };
+            true)
+    | Reading_headers { version; status; headers }, Some "" ->
+        let status_code = Http.Status.to_int status in
+        if status_code >= 100 && status_code < 200 && status_code <> 101 then
+          t.state <- Awaiting_status
+        else (
+          t.state <- Complete;
+          let headers = Http.Header.of_list_rev headers in
+          t.on_response (Http.Response.make ~version ~status ~headers ()));
+        true
+    | Reading_headers ({ headers; _ } as response), Some line -> (
+        match parse_header line with
+        | None -> false
+        | Some header ->
+            t.state <-
+              Reading_headers { response with headers = header :: headers };
+            true)
+
+  let callback t line =
+    let accepted =
+      try feed t line with _ -> false
+    in
+    if accepted then String.length line
+    else (
+      t.state <- Failed;
+      0)
+end
+
 module Request = struct
   type 'a t = {
     curl : Curl.t;
@@ -61,70 +159,33 @@ module Request = struct
 
   let create (type a) ?timeout_ms ?headers method_ ~uri ~(input : Source.t)
       ~(output : a Sink.t) ~on_response : a t =
-    let response_header_acc = ref [] in
+    let method_name = Http.Method.to_string method_ in
+    if not (Http.Private.Syntax.is_method method_name) then
+      invalid_arg "Cohttp_curl.Request.create: invalid HTTP method";
+    let scheme =
+      match String.index_opt uri ':' with
+      | None -> ""
+      | Some separator ->
+          String.sub uri 0 separator |> String.lowercase_ascii
+    in
+    if scheme <> "http" && scheme <> "https" then
+      invalid_arg "Cohttp_curl.Request.create: URL must use HTTP or HTTPS";
+    let headers = Option.map Http.Header.to_frames headers in
     let response_body = ref None in
     let h = Curl.init () in
+    let http_protocols = [ Curl.CURLPROTO_HTTP; Curl.CURLPROTO_HTTPS ] in
+    Curl.setopt h (CURLOPT_PROTOCOLS http_protocols);
+    Curl.setopt h (CURLOPT_REDIR_PROTOCOLS http_protocols);
     Curl.setopt h (CURLOPT_URL uri);
-    Curl.setopt h (CURLOPT_CUSTOMREQUEST (Http.Method.to_string method_));
+    Curl.setopt h (CURLOPT_CUSTOMREQUEST method_name);
     let () =
       match headers with
       | None -> ()
-      | Some headers ->
-          let buf = Buffer.create 128 in
-          let headers =
-            Http.Header.fold
-              (fun key value acc ->
-                Buffer.clear buf;
-                Buffer.add_string buf key;
-                Buffer.add_string buf ": ";
-                Buffer.add_string buf value;
-                Buffer.contents buf :: acc)
-              headers []
-            |> List.rev
-          in
-          Curl.setopt h (CURLOPT_HTTPHEADER headers)
+      | Some headers -> Curl.setopt h (CURLOPT_HTTPHEADER headers)
     in
+    let response_headers = Response_headers.create ~on_response in
     Curl.setopt h
-      (CURLOPT_HEADERFUNCTION
-         (let status_code_ready = ref false in
-          let response_http_version = ref None in
-          fun header ->
-            (match !status_code_ready with
-            | false ->
-                (match String.split_on_char ' ' header with
-                | v :: _ ->
-                    response_http_version := Some (Http.Version.of_string v)
-                | _ -> (* TODO *) invalid_arg "invalid request");
-                status_code_ready := true
-            | true -> (
-                match header with
-                | "\r\n" ->
-                    let response =
-                      let headers =
-                        Http.Header.of_list_rev !response_header_acc
-                      in
-                      response_header_acc := [];
-                      let status =
-                        match Curl.getinfo h CURLINFO_HTTP_CODE with
-                        | CURLINFO_Long l -> Http.Status.of_int l
-                        | _ -> assert false
-                      in
-                      let version =
-                        match !response_http_version with
-                        | None -> assert false
-                        | Some v -> v
-                      in
-                      Http.Response.make ~version ~status ~headers ()
-                    in
-                    on_response response
-                | _ ->
-                    let k, v =
-                      match Stringext.cut header ~on:":" with
-                      | None -> invalid_arg "proper abort needed"
-                      | Some (k, v) -> (String.trim k, String.trim v)
-                    in
-                    response_header_acc := (k, v) :: !response_header_acc));
-            String.length header));
+      (CURLOPT_HEADERFUNCTION (Response_headers.callback response_headers));
     Curl.setopt h (CURLOPT_READFUNCTION (Source.to_curl_callback input));
     Curl.setopt h
       (CURLOPT_WRITEFUNCTION
@@ -144,6 +205,7 @@ end
 
 module Private = struct
   module Error = Error
+  module Response_headers = Response_headers
   module Sink = Sink
   module Source = Source
   module Request = Request
