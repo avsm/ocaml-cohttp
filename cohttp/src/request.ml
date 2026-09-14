@@ -161,7 +161,6 @@ module Make (IO : S.IO) = struct
   type t = tt
 
   module IO = IO
-  module Header_IO = Header_io.Make (IO)
   module Transfer_IO = Transfer_io.Make (IO)
 
   type reader = Transfer_IO.reader
@@ -192,15 +191,22 @@ module Make (IO : S.IO) = struct
   let read_body_chunk = Transfer_IO.read
 
   let write_header req oc =
-    let fst_line =
-      Printf.sprintf "%s %s %s\r\n"
-        (Http.Method.to_string req.meth)
-        (if req.meth = `CONNECT then Option.get (Header.get req.headers "host")
-         else if req.resource = "" then "/"
-         else req.resource)
+    let meth = Http.Method.to_string req.meth in
+    let resource =
+      if req.meth = `CONNECT then Option.get (Header.get req.headers "host")
+      else if req.resource = "" then "/"
+      else req.resource
+    in
+    if not (Http.Private.Syntax.is_method meth) then
+      invalid_arg (Printf.sprintf "Invalid HTTP method: %S" meth);
+    if not (Http.Private.Syntax.is_request_target resource) then
+      invalid_arg (Printf.sprintf "Invalid HTTP request target: %S" resource);
+    let headers = Header.to_string req.headers in
+    let request_line =
+      Printf.sprintf "%s %s %s\r\n" meth resource
         (Http.Version.to_string req.version)
     in
-    IO.write oc fst_line >>= fun _ -> Header_IO.write req.headers oc
+    IO.write oc request_line >>= fun () -> IO.write oc headers
 
   let make_body_writer ~flush req oc =
     Transfer_IO.make_writer ~flush (Header.get_transfer_encoding req.headers) oc

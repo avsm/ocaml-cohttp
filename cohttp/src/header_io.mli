@@ -15,6 +15,6 @@
   }}}*)
 
 module Make (IO : S.IO) : sig
-  val parse : IO.ic -> Header.t IO.t
+  val parse : IO.ic -> (Header.t, string) result IO.t
   val write : Header.t -> IO.oc -> unit IO.t
 end

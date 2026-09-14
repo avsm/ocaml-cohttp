@@ -121,6 +121,33 @@ let write_not_modified () =
     "HTTP/1.1 304 Not Modified\r\n\r\n"
     (write_response (Response.make ~status:`Not_modified ()))
 
+let read_response response =
+  Response_io.read (String_io.open_in response)
+
+let malformed_status_is_invalid () =
+  List.iter
+    (fun status ->
+      match read_response ("HTTP/1.1 " ^ status ^ " Bad\r\n\r\n") with
+      | `Invalid _ -> ()
+      | `Eof -> Alcotest.fail ("unexpected EOF for status " ^ status)
+      | `Ok _ -> Alcotest.fail ("accepted malformed status " ^ status))
+    [ "BAD"; "20"; "2000"; "2O0"; "+20" ]
+
+let malformed_headers_are_invalid () =
+  List.iter
+    (fun response ->
+      match read_response response with
+      | `Invalid _ -> ()
+      | `Eof -> Alcotest.fail "unexpected EOF"
+      | `Ok _ -> Alcotest.fail "accepted malformed response headers")
+    [
+      "HTTP/1.1 200 OK\r\nNo-Colon\r\nContent-Length: 0\r\n\r\n";
+      "HTTP/1.1 200 OK\r\nBad Name: value\r\n\r\n";
+      "HTTP/1.1 200 OK\r\nX-Test: a\000b\r\n\r\n";
+      "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n";
+      "HTTP/1.1 200 OK\r\nContent-Length: 0\n\n";
+    ]
+
 let () =
   Alcotest.run "test_response"
     [
@@ -144,5 +171,10 @@ let () =
           ("101 Switching Protocols", `Quick, write_switching_protocols);
           ("204 No Content", `Quick, write_no_content);
           ("304 Not Modified", `Quick, write_not_modified);
+        ] );
+      ( "Parsing",
+        [
+          ("malformed status", `Quick, malformed_status_is_invalid);
+          ("malformed headers", `Quick, malformed_headers_are_invalid);
         ] );
     ]

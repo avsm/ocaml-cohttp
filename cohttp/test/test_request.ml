@@ -166,13 +166,13 @@ let parse_request_uri_host_no_slash _ =
 
 let parse_request_uri_empty _ =
   let r = "GET  HTTP/1.1\r\n\r\n" in
-  let uri = `Ok (Uri.of_string "/") in
-  parse_request_uri_ r uri "parse_request_uri_empty"
+  let error = `Invalid "Invalid request target" in
+  parse_request_uri_ r error "parse_request_uri_empty"
 
 let parse_request_uri_host_empty _ =
   let r = "GET  HTTP/1.1\r\nHost: example.com\r\n\r\n" in
-  let uri = `Ok (Uri.of_string "//example.com/") in
-  parse_request_uri_ r uri "parse_request_uri_host_empty"
+  let error = `Invalid "Invalid request target" in
+  parse_request_uri_ r error "parse_request_uri_host_empty"
 
 let parse_request_uri_path_like_scheme _ =
   let r = "GET http://example.net HTTP/1.1\r\n\r\n" in
@@ -314,6 +314,25 @@ end
 
 module Request = Request.Private.Make (Test_io)
 
+let rejects_invalid_request request =
+  let output = Buffer.create 1024 in
+  match Request.write_header request output with
+  | exception Invalid_argument _ ->
+      Alcotest.(check int) "nothing was written" 0 (Buffer.length output)
+  | () -> Alcotest.fail "invalid request syntax was serialized"
+
+let invalid_request_syntax () =
+  let make meth resource headers : Cohttp.Request.t =
+    { headers; meth; resource; version = `HTTP_1_1 }
+  in
+  rejects_invalid_request
+    (make (`Other "GET\r\nX-Injected: 1") "/" (Header.init ()));
+  rejects_invalid_request
+    (make `GET "/safe\r\nX-Injected: 1" (Header.init ()));
+  rejects_invalid_request
+    (make `GET "/"
+       (Header.of_list [ ("X-Test", "safe\r\nX-Injected: 1") ]))
+
 let null_content_length_header () =
   let output = Buffer.create 1024 in
   let () =
@@ -374,6 +393,7 @@ let () =
           ( "useless null content-length",
             `Quick,
             useless_null_content_length_header );
+          ("reject invalid request syntax", `Quick, invalid_request_syntax);
         ] );
       ( "Parse URI",
         [

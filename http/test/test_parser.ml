@@ -80,6 +80,23 @@ let reject_headers_with_space_before_colon () =
       [%test_result: string] ~expect:"Invalid Header Key" msg
   | _ -> assert false
 
+let assert_req_invalid expected req =
+  match Parser.parse_request req with
+  | Error (Parser.Msg msg) ->
+      [%test_result: string] ~expect:expected msg
+  | Error Parser.Partial -> failwith "Unexpected partial parse"
+  | Ok _ -> failwith "Unexpected successful parse"
+
+let reject_invalid_request_syntax () =
+  assert_req_invalid "Invalid HTTP method"
+    "GET\r\nInjected: x / HTTP/1.1\r\n\r\n";
+  assert_req_invalid "Invalid request target"
+    "GET /safe\r\nInjected: x HTTP/1.1\r\n\r\n";
+  assert_req_invalid "Invalid request target"
+    "GET /safe\nInjected: x HTTP/1.1\r\n\r\n";
+  assert_req_invalid "Invalid Header Value"
+    "GET / HTTP/1.1\r\nX-Test: safe\nInjected: x\r\n\r\n"
+
 let more_requests =
   "GET / HTTP/1.1\r\n\
    Host: www.reddit.com\r\n\
@@ -266,6 +283,8 @@ let () =
           test_case "parse at offset" `Quick parse_at_offset;
           test_case "reject headers with invalid character in key" `Quick
             reject_headers_with_space_before_colon;
+          test_case "reject invalid method, target, and field value" `Quick
+            reject_invalid_request_syntax;
           test_case "report partial parse" `Quick report_partial_parse;
           test_case "validate http version" `Quick validate_http_version;
           test_case "parse result notified offset of start of optional body"

@@ -348,6 +348,26 @@ let transfer_encoding_tests () =
   let sh = H.get_multi_concat h "transfer-encoding" in
   aeso "transfer_encoding_get_is_ordered" (Some "gzip,chunked") sh
 
+let serialization_rejects_invalid_syntax () =
+  let rejects name headers serialize =
+    Alcotest.check Alcotest.bool name true
+      (match serialize headers with
+      | exception Invalid_argument _ -> true
+      | _ -> false)
+  in
+  List.iter
+    (fun (name, headers) ->
+      rejects (name ^ " to_string") headers H.to_string;
+      rejects (name ^ " to_lines") headers H.to_lines;
+      rejects (name ^ " to_frames") headers H.to_frames)
+    [
+      ("empty field name", H.of_list [ ("", "value") ]);
+      ("invalid field name", H.of_list [ ("Bad Name", "value") ]);
+      ("CR in field value", H.of_list [ ("X-Test", "a\rb") ]);
+      ("LF in field value", H.of_list [ ("X-Test", "a\nb") ]);
+      ("NUL in field value", H.of_list [ ("X-Test", "a\000b") ]);
+    ]
+
 let large_header () =
   let sz = 1024 * 1024 * 100 in
   let h = H.init () in
@@ -382,6 +402,9 @@ let tests =
       ("Header.update_all", `Quick, update_all_tests);
       ("many headers", `Slow, many_headers);
       ("transfer encoding is in correct order", `Quick, transfer_encoding_tests);
+      ( "serialization rejects invalid syntax",
+        `Quick,
+        serialization_rejects_invalid_syntax );
     ]
     @
     if Sys.word_size = 64 then [ ("large header", `Slow, large_header) ] else []
