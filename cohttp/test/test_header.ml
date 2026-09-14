@@ -85,6 +85,73 @@ let valid_cookie () =
   let cookies = Cohttp.Cookie.Cookie_hdr.extract h in
   Alcotest.check t_cookies "headers" [ ("foo", "bar"); ("a", "b") ] cookies
 
+let cookie_round_trip () =
+  let expected = [ ("session", "abc=def"); ("empty", "") ] in
+  let key, value = Cohttp.Cookie.Cookie_hdr.serialize expected in
+  let headers = H.of_list [ (key, value) ] in
+  Alcotest.check t_cookies "cookie round-trip" expected
+    (Cohttp.Cookie.Cookie_hdr.extract headers)
+
+let cookie_serialization_rejects_invalid_syntax () =
+  let rejects label serialize =
+    match serialize () with
+    | exception Invalid_argument _ -> ()
+    | _ -> Alcotest.fail (label ^ " was serialized")
+  in
+  List.iter
+    (fun (label, cookie) ->
+      rejects ("request cookie " ^ label) (fun () ->
+          Cohttp.Cookie.Cookie_hdr.serialize [ cookie ]))
+    [
+      ("empty name", ("", "value"));
+      ("name with equals", ("bad=name", "value"));
+      ("name with semicolon", ("bad;name", "value"));
+      ("name with CR", ("bad\rname", "value"));
+      ("value with space", ("name", "bad value"));
+      ("value with comma", ("name", "bad,value"));
+      ("value with semicolon", ("name", "bad;value"));
+      ("value with quote", ("name", "bad\"value"));
+      ("value with backslash", ("name", "bad\\value"));
+      ("value with LF", ("name", "bad\nvalue"));
+    ];
+  List.iter
+    (fun (label, cookie) ->
+      rejects ("response cookie " ^ label) (fun () ->
+          Cohttp.Cookie.Set_cookie_hdr.make cookie
+          |> Cohttp.Cookie.Set_cookie_hdr.serialize))
+    [
+      ("name with semicolon", ("bad;name", "value"));
+      ("name with CR", ("bad\rname", "value"));
+      ("value with semicolon", ("name", "bad;value"));
+      ("value with LF", ("name", "bad\nvalue"));
+    ];
+  rejects "Set-Cookie path injection" (fun () ->
+      Cohttp.Cookie.Set_cookie_hdr.make ~path:"/safe; secure" ("name", "value")
+      |> Cohttp.Cookie.Set_cookie_hdr.serialize)
+
+let set_cookie_commas_are_preserved () =
+  let headers =
+    H.of_list
+      [
+        ("Set-Cookie", "first=a,b=c; Path=/one; Secure");
+        ( "Set-Cookie",
+          "second=value; Expires=Wed, 09 Jun 2021 10:18:14 GMT; HttpOnly" );
+      ]
+  in
+  let cookies = Cohttp.Cookie.Set_cookie_hdr.extract headers in
+  let first = List.assoc "first" cookies in
+  Alcotest.check t_cookies "first cookie" [ ("first", "a,b=c") ]
+    [ Cohttp.Cookie.Set_cookie_hdr.cookie first ];
+  aeso "first path" (Some "/one")
+    (Cohttp.Cookie.Set_cookie_hdr.path first);
+  Alcotest.(check bool) "first secure" true
+    (Cohttp.Cookie.Set_cookie_hdr.secure first);
+  let second = List.assoc "second" cookies in
+  Alcotest.check t_cookies "second cookie" [ ("second", "value") ]
+    [ Cohttp.Cookie.Set_cookie_hdr.cookie second ];
+  Alcotest.(check bool) "second HttpOnly" true
+    (Cohttp.Cookie.Set_cookie_hdr.http_only second)
+
 let get_media_type () =
   let mt = " foo/bar ; charset=UTF-8" in
   let header = Cohttp.Header.init_with "content-type" mt in
@@ -500,6 +567,13 @@ let () =
           ("Valid Cookie", `Quick, valid_cookie);
           ("Cookie with =", `Quick, cookie_with_eq_val);
           ("Ignores empty cookie", `Quick, ignores_empty_cookie);
+          ("Cookie round-trip", `Quick, cookie_round_trip);
+          ( "Reject invalid cookie syntax",
+            `Quick,
+            cookie_serialization_rejects_invalid_syntax );
+          ( "Preserve Set-Cookie commas",
+            `Quick,
+            set_cookie_commas_are_preserved );
         ] );
       ( "Content Range",
         [
