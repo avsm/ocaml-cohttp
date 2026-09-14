@@ -54,6 +54,12 @@ let%expect_test "read line" =
   test line (String.length line + 10);
   [%expect {| failed to read line |}];
   test line (String.length line - 1);
+  [%expect {| failed to read line |}];
+  test "\r\n" 2;
+  [%expect {| read line: "" |}];
+  test "\r\n" 1;
+  [%expect {| read line: "" |}];
+  test "\n" 1;
   [%expect {| failed to read line |}]
 
 let%expect_test "read fixed" =
