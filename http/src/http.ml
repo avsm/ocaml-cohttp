@@ -8,22 +8,26 @@ module Syntax = struct
         true
     | _ -> false
 
-  let for_all f s =
-    let rec loop i = i = String.length s || (f s.[i] && loop (i + 1)) in
+  let[@inline always] is_digit = function '0' .. '9' -> true | _ -> false
+
+  let[@inline always] for_all f s =
+    let len = String.length s in
+    let rec loop i = i = len || (f (String.unsafe_get s i) && loop (i + 1)) in
     loop 0
 
-  let is_method s = String.length s > 0 && for_all is_tchar s
+  let is_token s = String.length s > 0 && for_all is_tchar s
+  let is_digits s = String.length s > 0 && for_all is_digit s
+  let is_method = is_token
+  let is_field_name = is_token
 
-  let is_request_target_char c =
+  let[@inline always] is_request_target_char c =
     let code = Char.code c in
     code > 0x20 && code <> 0x7f
 
   let is_request_target s =
     String.length s > 0 && for_all is_request_target_char s
 
-  let is_field_name s = String.length s > 0 && for_all is_tchar s
-
-  let is_field_value_char = function
+  let[@inline always] is_field_value_char = function
     | ' ' | '\t' -> true
     | c ->
         let code = Char.code c in
@@ -95,9 +99,6 @@ module Header = struct
           i' = len || byte_loop a b i' len
         in
         word_loop a b 0 len
-
-    let is_valid_name = Syntax.is_field_name
-    let is_valid_value = Syntax.is_field_value
   end
 
   let caseless_equal = Private.caseless_equal
@@ -116,6 +117,7 @@ module Header = struct
   let compare = Stdlib.compare
   let init () = []
   let is_empty = function [] -> true | _ -> false
+
   let init_with k v = [ (k, v) ]
 
   let mem h k =
@@ -222,9 +224,9 @@ module Header = struct
   let to_list h = List.rev h
 
   let validate k v =
-    if not (Private.is_valid_name k) then
+    if not (Syntax.is_field_name k) then
       invalid_arg (Printf.sprintf "Invalid HTTP header name: %S" k);
-    if not (Private.is_valid_value v) then
+    if not (Syntax.is_field_value v) then
       invalid_arg (Printf.sprintf "Invalid HTTP header value for %S" k)
 
   let to_lines (h : t) =
@@ -298,45 +300,61 @@ module Header = struct
      {{:https://tools.ietf.org/html/rfc7230#section-3.2.2}
       RFC7230§3.2.2} and can appear multiple times in a response message.
   *)
+  type merged = { first : int; mutable key : string; values : Buffer.t }
+
+  type selected =
+    | Single of int * string * string
+        (** Position, key and value of the occurrence that wins. *)
+    | Merged of merged
+        (** A list-valued header seen more than once, emitted at the first
+            occurrence with the values joined by commas. *)
+
   let clean_dup (h : t) : t =
-    let ordered = List.rev h in
-    let selected = Hashtbl.create (List.length ordered) in
+    (* Set-Cookie fields get the empty canonical name and are passed through. *)
+    let entries =
+      List.rev_map
+        (fun ((k, _) as header) ->
+          (header, if is_set_cookie k then "" else String.lowercase_ascii k))
+        h
+    in
+    let selected = Hashtbl.create 16 in
     List.iteri
-      (fun position (k, v) ->
-        if not (is_set_cookie k) then
-          let canonical = String.lowercase_ascii k in
-          if is_header_with_list_value canonical then
-            match Hashtbl.find_opt selected canonical with
-            | Some (`List (first_position, _, values)) ->
-                Buffer.add_char values ',';
-                Buffer.add_string values v;
-                Hashtbl.replace selected canonical
-                  (`List (first_position, k, values))
-            | _ ->
-                let values = Buffer.create (String.length v) in
-                Buffer.add_string values v;
-                Hashtbl.replace selected canonical (`List (position, k, values))
-          else Hashtbl.replace selected canonical (`Single (position, k, v)))
-      ordered;
+      (fun position ((k, v), canonical) ->
+        if canonical <> "" then
+          match Hashtbl.find_opt selected canonical with
+          | Some (Merged m) ->
+              m.key <- k;
+              Buffer.add_char m.values ',';
+              Buffer.add_string m.values v
+          | Some (Single (first, _, first_value))
+            when is_header_with_list_value canonical ->
+              let values =
+                Buffer.create (String.length first_value + 1 + String.length v)
+              in
+              Buffer.add_string values first_value;
+              Buffer.add_char values ',';
+              Buffer.add_string values v;
+              Hashtbl.replace selected canonical
+                (Merged { first; key = k; values })
+          | Some (Single _) | None ->
+              Hashtbl.replace selected canonical (Single (position, k, v)))
+      entries;
     let rec emit position acc = function
       | [] -> acc
-      | ((k, _) as header) :: rest ->
-          if is_set_cookie k then emit (position + 1) (header :: acc) rest
-          else
-            let canonical = String.lowercase_ascii k in
-            let acc =
+      | (header, canonical) :: rest ->
+          let acc =
+            if canonical = "" then header :: acc
+            else
               match Hashtbl.find selected canonical with
-              | `List (selected_position, selected_key, values)
-                when position = selected_position ->
-                  (selected_key, Buffer.contents values) :: acc
-              | `Single (selected_position, selected_key, selected_value)
-                when position = selected_position ->
-                  (selected_key, selected_value) :: acc
-              | _ -> acc
-            in
-            emit (position + 1) acc rest
+              | Single (first, key, value) when position = first ->
+                  (key, value) :: acc
+              | Merged { first; key; values } when position = first ->
+                  (key, Buffer.contents values) :: acc
+              | Single _ | Merged _ -> acc
+          in
+          emit (position + 1) acc rest
     in
-    emit 0 [] ordered
+    emit 0 [] entries
 
   let get_multi_concat ?(list_value_only = false) h k : string option =
     if (not list_value_only) || is_header_with_list_value k then
@@ -353,24 +371,23 @@ module Header = struct
       Some (start, fini, total)
     with Scanf.Scan_failure _ | End_of_file -> None
 
+  (* The comma-separated members of every occurrence of a list-valued
+     header, trimmed, in order. *)
+  let list_values headers name =
+    List.fold_right
+      (fun value acc ->
+        List.fold_right
+          (fun member acc -> String.trim member :: acc)
+          (String.split_on_char ',' value)
+          acc)
+      (get_multi headers name) []
+
   let parse_content_length headers =
-    let values =
-      get_multi headers "content-length"
-      |> List.map (String.split_on_char ',')
-      |> List.flatten |> List.map String.trim
-    in
-    let is_decimal value =
-      let rec loop i =
-        i = String.length value
-        ||
-        match value.[i] with '0' .. '9' -> loop (i + 1) | _ -> false
-      in
-      String.length value > 0 && loop 0
-    in
     let parse value =
       if String.length value > 0 && value.[0] = '-' then
         Error "Negative Content-Length header"
-      else if not (is_decimal value) then Error "Invalid Content-Length header"
+      else if not (Syntax.is_digits value) then
+        Error "Invalid Content-Length header"
       else
         match Int64.of_string_opt value with
         | Some length -> Ok length
@@ -388,7 +405,7 @@ module Header = struct
                   loop (Some expected) rest
               | Some _ -> Error "Conflicting Content-Length headers"))
     in
-    loop None values
+    loop None (list_values headers "content-length")
 
   let content_range_length headers =
     match get headers "content-range" with
@@ -413,31 +430,25 @@ module Header = struct
     match get headers "connection" with Some "close" -> true | _ -> false
 
   let parse_transfer_codings headers =
-    let codings =
-      get_multi headers "transfer-encoding"
-      |> List.map (String.split_on_char ',')
-      |> List.flatten |> List.map String.trim
-    in
-    if List.exists (fun coding -> not (Syntax.is_method coding)) codings then
-      Error "Invalid Transfer-Encoding header"
-    else Ok (List.map String.lowercase_ascii codings)
+    let codings = list_values headers "transfer-encoding" in
+    if List.for_all Syntax.is_token codings then
+      Ok (List.map String.lowercase_ascii codings)
+    else Error "Invalid Transfer-Encoding header"
 
   let get_transfer_encoding_result headers =
-    let has_content_length = mem headers "content-length" in
-    match parse_transfer_codings headers with
-    | Error _ as error -> error
-    | Ok (_ :: _) when has_content_length ->
+    match (parse_transfer_codings headers, parse_content_length headers) with
+    | (Error _ as error), _ -> error
+    | Ok (_ :: _), (Ok (Some _) | Error _) ->
         Error "Both Transfer-Encoding and Content-Length headers are present"
-    | Ok [ "chunked" ] -> Ok Transfer.Chunked
-    | Ok (_ :: _) -> Error "Unsupported or ambiguous Transfer-Encoding header"
-    | Ok [] -> (
-        match parse_content_length headers with
-        | Error _ as error -> error
-        | Ok (Some length) -> Ok (Transfer.Fixed length)
-        | Ok None -> (
-            match content_range_length headers with
-            | Some length -> Ok (Transfer.Fixed length)
-            | None -> Ok Transfer.Unknown))
+    | Ok [ "chunked" ], Ok None -> Ok Transfer.Chunked
+    | Ok (_ :: _), Ok None ->
+        Error "Unsupported or ambiguous Transfer-Encoding header"
+    | Ok [], (Error _ as error) -> error
+    | Ok [], Ok (Some length) -> Ok (Transfer.Fixed length)
+    | Ok [], Ok None -> (
+        match content_range_length headers with
+        | Some length -> Ok (Transfer.Fixed length)
+        | None -> Ok Transfer.Unknown)
 
   let get_transfer_encoding headers =
     match get_transfer_encoding_result headers with
@@ -1067,7 +1078,7 @@ module Parser = struct
 
     let index t ch = index_rec t ch 0 (length t)
 
-    let for_all_is_tchar t ~pos ~len =
+    let for_all f t ~pos ~len =
       if
         pos < 0
         || t.pos + pos >= t.upper_bound
@@ -1081,7 +1092,7 @@ module Parser = struct
              pos len);
       let pos = ref (t.pos + pos) in
       let len = t.pos + len in
-      while !pos < len && is_tchar (String.unsafe_get t.buffer !pos) do
+      while !pos < len && f (String.unsafe_get t.buffer !pos) do
         incr pos
       done;
       !pos = len
@@ -1145,7 +1156,7 @@ module Parser = struct
     let pos = Source.index source ':' in
     if pos = -1 then raise_notrace Partial
     else if pos = 0 then raise_notrace (Msg "Invalid header: Empty header key")
-    else if Source.for_all_is_tchar source ~pos:0 ~len:pos then (
+    else if Source.for_all is_tchar source ~pos:0 ~len:pos then (
       let key = Source.to_string source ~pos:0 ~len:pos in
       Source.advance_unsafe source (pos + 1);
       while
@@ -1156,13 +1167,7 @@ module Parser = struct
       let pos = Source.index source '\r' in
       if pos = -1 then raise_notrace Partial
       else if
-        not
-          (let rec valid i =
-             i = pos
-             || (Syntax.is_field_value_char (Source.get_unsafe source i)
-                && valid (i + 1))
-           in
-           valid 0)
+        not (Source.for_all Syntax.is_field_value_char source ~pos:0 ~len:pos)
       then raise_notrace (Msg "Invalid Header Value")
       else
         let v = Source.to_string_trim source ~pos:0 ~len:pos in
@@ -1190,7 +1195,7 @@ module Parser = struct
     let stop = ref false in
     let state = ref `Ok in
     let count = ref 0 in
-    let digits = ref 0 in
+    let seen_digit = ref false in
     let processing_chunk = ref true in
     let in_chunk_extension = ref false in
     while not !stop do
@@ -1206,15 +1211,15 @@ module Parser = struct
         incr count;
         match ch with
         | '0' .. '9' as ch when !processing_chunk ->
-            incr digits;
+            seen_digit := true;
             let curr = Int64.of_int (Char.code ch - Char.code '0') in
             length := (!length lsl 4) lor curr
         | 'a' .. 'f' as ch when !processing_chunk ->
-            incr digits;
+            seen_digit := true;
             let curr = Int64.of_int (Char.code ch - Char.code 'a' + 10) in
             length := (!length lsl 4) lor curr
         | 'A' .. 'F' as ch when !processing_chunk ->
-            incr digits;
+            seen_digit := true;
             let curr = Int64.of_int (Char.code ch - Char.code 'A' + 10) in
             length := (!length lsl 4) lor curr
         | ';' when not !in_chunk_extension ->
@@ -1225,7 +1230,7 @@ module Parser = struct
           ->
             ()
         | '\r' ->
-            if !digits = 0 then (
+            if not !seen_digit then (
               stop := true;
               state := `Missing_length)
             else if Source.is_empty source then (

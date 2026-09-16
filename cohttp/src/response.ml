@@ -74,12 +74,7 @@ module Make (IO : S.IO) = struct
   open IO
 
   let is_status_code code =
-    let rec loop i =
-      i = String.length code
-      ||
-      match code.[i] with '0' .. '9' -> loop (i + 1) | _ -> false
-    in
-    String.length code = 3 && loop 0
+    String.length code = 3 && Http.Private.Syntax.is_digits code
 
   let parse_response_fst_line ic =
     let open Code in
@@ -118,14 +113,13 @@ module Make (IO : S.IO) = struct
   let read_body_chunk = Transfer_IO.read
 
   let write_header res oc =
+    (* [add_transfer_encoding] raises [Invalid_argument] on malformed framing
+       headers before anything is written. *)
     let headers =
       if allowed_body res then
         Header.add_transfer_encoding res.headers (encoding res)
       else res.headers
     in
-    (match Header.get_transfer_encoding_result headers with
-    | Ok _ -> ()
-    | Error msg -> invalid_arg msg);
     let header_block = Header.to_string headers in
     let response_line =
       Printf.sprintf "%s %s\r\n"

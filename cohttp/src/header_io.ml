@@ -18,8 +18,8 @@
 
 let split_header str =
   match Stringext.split ~max:2 ~on:':' str with
-  | [ name; value ] when Http.Header.Private.is_valid_name name ->
-      if Http.Header.Private.is_valid_value value then
+  | [ name; value ] when Http.Private.Syntax.is_field_name name ->
+      if Http.Private.Syntax.is_field_value value then
         Ok (name, String.trim value)
       else Error "Invalid HTTP header value"
   | [ _; _ ] -> Error "Invalid HTTP header name"

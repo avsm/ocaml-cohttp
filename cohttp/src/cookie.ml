@@ -26,17 +26,10 @@ let is_cookie_octet = function
       true
   | _ -> false
 
-let string_for_all predicate value =
-  let rec loop index =
-    index = String.length value
-    || (predicate value.[index] && loop (index + 1))
-  in
-  loop 0
-
 let validate_cookie (name, value) =
   if not (Http.Private.Syntax.is_field_name name) then
     invalid_arg (Printf.sprintf "Invalid cookie name: %S" name);
-  if not (string_for_all is_cookie_octet value) then
+  if not (Http.Private.Syntax.for_all is_cookie_octet value) then
     invalid_arg (Printf.sprintf "Invalid cookie value for %S" name)
 
 let validate_attribute name = function
@@ -46,7 +39,7 @@ let validate_attribute name = function
         let code = Char.code c in
         code >= 0x20 && code < 0x7f && c <> ';'
       in
-      if not (string_for_all is_valid value) then
+      if not (Http.Private.Syntax.for_all is_valid value) then
         invalid_arg (Printf.sprintf "Invalid cookie %s attribute" name)
 
 module Set_cookie_hdr = struct
@@ -67,16 +60,6 @@ module Set_cookie_hdr = struct
   let secure t = t.secure
   let http_only t = t.http_only
 
-  let make ?(expiration = `Session) ?path ?domain ?(secure = false)
-      ?(http_only = false) cookie =
-    validate_cookie cookie;
-    validate_attribute "path" path;
-    validate_attribute "domain" domain;
-    (match expiration with
-    | `Max_age age when age < 0L -> invalid_arg "Negative cookie Max-Age"
-    | `Session | `Max_age _ -> ());
-    { cookie; expiration; domain; path; secure; http_only }
-
   let validate c =
     validate_cookie c.cookie;
     validate_attribute "path" c.path;
@@ -84,6 +67,12 @@ module Set_cookie_hdr = struct
     match c.expiration with
     | `Max_age age when age < 0L -> invalid_arg "Negative cookie Max-Age"
     | `Session | `Max_age _ -> ()
+
+  let make ?(expiration = `Session) ?path ?domain ?(secure = false)
+      ?(http_only = false) cookie =
+    let c = { cookie; expiration; domain; path; secure; http_only } in
+    validate c;
+    c
 
   (* TODO: deprecated by RFC 6265 and almost certainly buggy without
      reference to cookie field *)

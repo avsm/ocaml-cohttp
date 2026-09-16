@@ -61,40 +61,29 @@ module Response_headers = struct
     then Some (String.sub line 0 (length - 2))
     else None
 
-  let trim_ows value =
-    let is_ows = function ' ' | '\t' -> true | _ -> false in
-    let length = String.length value in
-    let rec left i =
-      if i < length && is_ows value.[i] then left (i + 1) else i
-    in
-    let rec right i = if i >= 0 && is_ows value.[i] then right (i - 1) else i in
-    let first = left 0 in
-    let last = right (length - 1) in
-    if last < first then "" else String.sub value first (last - first + 1)
-
   let parse_status_line line =
     match String.split_on_char ' ' line with
     | version :: code :: _
       when Http.Private.Syntax.is_field_value line
            && String.length version > 5
            && String.sub version 0 5 = "HTTP/"
-           && String.length code = 3 -> (
-        match int_of_string_opt code with
-        | Some code when code >= 100 && code <= 999 ->
-            Some (Http.Version.of_string version, Http.Status.of_int code)
-        | _ -> None)
+           && String.length code = 3
+           && code.[0] <> '0'
+           && Http.Private.Syntax.is_digits code ->
+        let status = Http.Status.of_int (int_of_string code) in
+        Some (Http.Version.of_string version, status)
     | _ -> None
 
+  (* A field value may only contain space and tab as whitespace, so once it
+     has been validated [String.trim] strips exactly the optional whitespace
+     around it. *)
   let parse_header line =
     match Stringext.cut line ~on:":" with
-    | None -> None
-    | Some (name, value) ->
-        let value = trim_ows value in
-        if
-          Http.Private.Syntax.is_field_name name
-          && Http.Private.Syntax.is_field_value value
-        then Some (name, value)
-        else None
+    | Some (name, value)
+      when Http.Private.Syntax.is_field_name name
+           && Http.Private.Syntax.is_field_value value ->
+        Some (name, String.trim value)
+    | Some _ | None -> None
 
   let feed t line =
     match (t.state, strip_crlf line) with

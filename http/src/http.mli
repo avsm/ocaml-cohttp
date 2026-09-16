@@ -395,12 +395,6 @@ module Header : sig
     val caseless_equal : string -> string -> bool
     (** [caseless_equal a b] must be equivalent to
         [String.equal (String.lowercase_ascii a) (String.lowercase_ascii b)]. *)
-
-    val is_valid_name : string -> bool
-    (** Whether a string is a valid HTTP field name. *)
-
-    val is_valid_value : string -> bool
-    (** Whether a string is a valid HTTP field value. *)
   end
 end
 
@@ -505,6 +499,9 @@ end
 
 module Private : sig
   module Syntax : sig
+    val for_all : (char -> bool) -> string -> bool
+    val is_digits : string -> bool
+    val is_token : string -> bool
     val is_method : string -> bool
     val is_request_target : string -> bool
     val is_field_name : string -> bool
