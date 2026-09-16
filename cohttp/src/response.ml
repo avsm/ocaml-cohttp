@@ -40,14 +40,19 @@ let status t = t.status
 let make ?(version = `HTTP_1_1) ?(status = `OK) ?(encoding = Transfer.Unknown)
     ?(headers = Header.init ()) () =
   let headers =
-    if not (Http.Status.body_allowed status) then headers
-    else
-      match encoding with
-      | Unknown -> (
-          match Header.get_transfer_encoding headers with
-          | Unknown -> Header.add_transfer_encoding headers Chunked
-          | _ -> headers)
-      | _ -> Header.add_transfer_encoding headers encoding
+    match encoding with
+    | _ when not (Http.Status.body_allowed status) -> (
+        match Header.get_transfer_encoding_result headers with
+        | Ok _ -> headers
+        | Error message -> invalid_arg message)
+    | Unknown -> (
+        match Header.get_transfer_encoding_result headers with
+        | Ok Unknown -> Header.add_transfer_encoding headers Chunked
+        | Ok (Chunked | Fixed _) -> headers
+        | Error message -> invalid_arg message)
+    | Chunked | Fixed _ ->
+        (* Raises [Invalid_argument] when the framing headers are malformed. *)
+        Header.add_transfer_encoding headers encoding
   in
   { headers; version; status }
 

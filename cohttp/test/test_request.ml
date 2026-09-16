@@ -72,16 +72,16 @@ let encoding_transfer_encoding_header () =
     (r |> Request.encoding) Chunked
 
 let encoding_both_headers () =
-  let r =
-    Request.make
-      ~headers:
-        (Cohttp.Header.of_list
-           [ ("transfer-encoding", "chunked"); ("content-length", "100") ])
-      (Uri.of_string "http://someuri.com")
+  let headers =
+    Cohttp.Header.of_list
+      [ ("transfer-encoding", "chunked"); ("content-length", "100") ]
   in
-  Alcotest.check t_encoding
-    "ambiguous content-length and transfer-encoding headers"
-    (r |> Request.encoding) Unknown
+  Alcotest.check_raises
+    "ambiguous content-length and transfer-encoding headers are rejected"
+    (Invalid_argument
+       "Both Transfer-Encoding and Content-Length headers are present")
+    (fun () ->
+      Request.make ~headers (Uri.of_string "http://someuri.com") |> ignore)
 
 let encoding_header_opt_argument () =
   let r =
@@ -350,9 +350,15 @@ let invalid_request_syntax () =
     (make (`Other "GET\r\nX-Injected: 1") "/" (Header.init ()));
   rejects_invalid_request
     (make `GET "/safe\r\nX-Injected: 1" (Header.init ()));
-  rejects_invalid_request
-    (make `GET "/"
-       (Header.of_list [ ("X-Test", "safe\r\nX-Injected: 1") ]))
+  Alcotest.check_raises "header injection is rejected at construction"
+    (Invalid_argument "Invalid HTTP header value for \"X-Test\"") (fun () ->
+      Header.of_list [ ("X-Test", "safe\r\nX-Injected: 1") ] |> ignore);
+  Alcotest.check_raises "method injection is rejected by make"
+    (Invalid_argument "Invalid HTTP method: \"GET\\r\\nX-Injected: 1\"")
+    (fun () ->
+      Cohttp.Request.make ~meth:(`Other "GET\r\nX-Injected: 1")
+        (Uri.of_string "http://example.com/")
+      |> ignore)
 
 let invalid_outbound_framing () =
   let make headers : Cohttp.Request.t =
@@ -364,6 +370,23 @@ let invalid_outbound_framing () =
     (make
        (Header.of_list
           [ ("transfer-encoding", "chunked"); ("content-length", "1") ]));
+  List.iter
+    (fun headers ->
+      let headers = Header.of_list headers in
+      let uri = Uri.of_string "http://example.com/" in
+      let rejected f =
+        match f () with exception Invalid_argument _ -> true | _ -> false
+      in
+      Alcotest.(check bool) "make rejects malformed framing" true
+        (rejected (fun () -> Cohttp.Request.make ~headers uri |> ignore));
+      Alcotest.(check bool) "make ~encoding rejects malformed framing" true
+        (rejected (fun () ->
+             Cohttp.Request.make ~encoding:Cohttp.Transfer.Chunked ~headers uri
+             |> ignore)))
+    [
+      [ ("content-length", "-1") ];
+      [ ("transfer-encoding", "chunked"); ("content-length", "1") ];
+    ];
   Alcotest.check_raises "negative explicit body length"
     (Invalid_argument "negative request body length") (fun () ->
       Cohttp.Request.make_for_client ~body_length:(-1L) `POST

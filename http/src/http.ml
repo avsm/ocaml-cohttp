@@ -113,12 +113,20 @@ module Header = struct
         (Format.pp_print_list ~pp_sep pp_kv)
         t
 
+  let validate k v =
+    if not (Syntax.is_field_name k) then
+      invalid_arg (Printf.sprintf "Invalid HTTP header name: %S" k);
+    if not (Syntax.is_field_value v) then
+      invalid_arg (Printf.sprintf "Invalid HTTP header value for %S" k)
+
   let empty = []
   let compare = Stdlib.compare
   let init () = []
   let is_empty = function [] -> true | _ -> false
 
-  let init_with k v = [ (k, v) ]
+  let init_with k v =
+    validate k v;
+    [ (k, v) ]
 
   let mem h k =
     let rec loop = function
@@ -127,7 +135,9 @@ module Header = struct
     in
     loop h
 
-  let add h k v : t = (k, v) :: h
+  let add h k v : t =
+    validate k v;
+    (k, v) :: h
   let add_list h l = List.fold_left (fun h (k, v) -> add h k v) h l
   let add_multi h k l = List.fold_left (fun h v -> add h k v) h l
 
@@ -173,6 +183,7 @@ module Header = struct
     try loop false h with Not_found -> h
 
   let replace_ last h k v =
+    validate k v;
     let rec loop seen = function
       | [] -> if seen then [] else raise_notrace Not_found
       | (k'', _) :: h when caseless_equal k k'' ->
@@ -207,6 +218,7 @@ module Header = struct
     List.map
       (fun (k, v) ->
         let vs' = f k v in
+        validate k vs';
         (k, vs'))
       h
 
@@ -219,20 +231,16 @@ module Header = struct
   let fold (f : string -> string -> 'a -> 'a) (h : t) (init : 'a) : 'a =
     List.fold_left (fun acc (k, v) -> f k v acc) init h
 
-  let of_list_rev h = h
-  let of_list h = List.rev h
-  let to_list h = List.rev h
+  let of_list_rev h =
+    List.iter (fun (k, v) -> validate k v) h;
+    h
 
-  let validate k v =
-    if not (Syntax.is_field_name k) then
-      invalid_arg (Printf.sprintf "Invalid HTTP header name: %S" k);
-    if not (Syntax.is_field_value v) then
-      invalid_arg (Printf.sprintf "Invalid HTTP header value for %S" k)
+  let of_list h = of_list_rev (List.rev h)
+  let to_list h = List.rev h
 
   let to_lines (h : t) =
     let b = Buffer.create 128 in
     let header_line k v =
-      validate k v;
       Buffer.clear b;
       Buffer.add_string b k;
       Buffer.add_string b ": ";
@@ -243,17 +251,13 @@ module Header = struct
     List.fold_left (fun acc (k, v) -> header_line k v :: acc) [] h
 
   let to_frames h =
-    let to_frame k v =
-      validate k v;
-      String.concat ": " [ k; v ]
-    in
+    let to_frame k v = String.concat ": " [ k; v ] in
     List.fold_left (fun acc (k, v) -> to_frame k v :: acc) [] h
 
   let to_string h =
     let b = Buffer.create 128 in
     to_list h
     |> List.iter (fun (k, v) ->
-        validate k v;
         Buffer.add_string b k;
         Buffer.add_string b ": ";
         Buffer.add_string b v;
@@ -924,6 +928,9 @@ module Request = struct
 
   let make ?(meth = `GET) ?(version = `HTTP_1_1) ?(headers = Header.empty)
       resource =
+    (match Header.get_transfer_encoding_result headers with
+    | Ok _ -> ()
+    | Error message -> invalid_arg message);
     { headers; meth; resource; version }
 
   let pp fmt t =
@@ -958,6 +965,9 @@ module Response = struct
     | i -> i
 
   let make ?(version = `HTTP_1_1) ?(status = `OK) ?(headers = Header.empty) () =
+    (match Header.get_transfer_encoding_result headers with
+    | Ok _ -> ()
+    | Error message -> invalid_arg message);
     { headers; version; status }
 
   let headers t = t.headers
@@ -1180,7 +1190,9 @@ module Parser = struct
       if (not (Source.is_empty source)) && Source.get_unsafe source 0 = '\r'
       then (
         eol source;
-        Header.of_list (List.rev acc))
+        (* [header] has validated every name and value, so the list is used
+           as a [Header.t] directly rather than through [Header.of_list]. *)
+        (acc : Header.t))
       else
         let v = header source in
         eol source;

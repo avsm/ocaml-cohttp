@@ -189,7 +189,11 @@ module Header : sig
       preserved, which implies that headers with same name are neither removed
       or concataned by default (see [clean_dup] to do that). *)
   type t
-  (** The type for HTTP headers. *)
+  (** The type for HTTP headers. Every function that adds a field to a value
+      of this type checks that the name is a token and the value contains no
+      control characters other than space and tab, and raises
+      [Invalid_argument] otherwise. Headers obtained from the parser or through
+      these functions can therefore always be serialised safely. *)
 
   val init : unit -> t
   (** [init ()] constructs a fresh, empty list of HTTP headers. *)
@@ -447,7 +451,10 @@ module Request : sig
   (** [make resource] is a value of {!type:t}. The default values for the
       response, if not specified, are as follows: [meth] is [`GET], [version] is
       [`HTTP_1_1], [headers] is [Header.empty]. The request encoding value is
-      determined via the [Header.get_transfer_encoding] function.*)
+      determined via the [Header.get_transfer_encoding] function.
+
+      @raise Invalid_argument if the framing headers in [headers] are
+      malformed, as judged by {!Header.get_transfer_encoding_result}. *)
 
   val pp : Format.formatter -> t -> unit
 end
@@ -492,7 +499,10 @@ module Response : sig
   (** [make ()] is a value of {!type:t}. The default values for the request, if
       not specified, are: [status] is [`Ok], [version] is [`HTTP_1_1]. The
       request encoding value is determined via the
-      [Header.get_transfer_encoding] function. *)
+      [Header.get_transfer_encoding] function.
+
+      @raise Invalid_argument if the framing headers in [headers] are
+      malformed, as judged by {!Header.get_transfer_encoding_result}. *)
 
   val pp : Format.formatter -> t -> unit
 end

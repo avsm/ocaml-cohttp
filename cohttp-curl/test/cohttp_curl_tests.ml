@@ -98,11 +98,12 @@ let test_request_validation () =
     (fun headers ->
       check
         (rejected (fun () ->
+             let headers = Http.Header.of_list headers in
              make_request ~headers `GET "https://example.com"))
         "invalid request header was accepted")
     [
-      Http.Header.of_list [ ("Bad Name", "value") ];
-      Http.Header.of_list [ ("X-Test", "value\r\nInjected: yes") ];
+      [ ("Bad Name", "value") ];
+      [ ("X-Test", "value\r\nInjected: yes") ];
     ];
   List.iter
     (fun uri ->

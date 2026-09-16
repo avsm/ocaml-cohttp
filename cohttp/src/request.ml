@@ -43,6 +43,9 @@ let encoding t = Header.get_transfer_encoding t.headers
 
 let make ?(meth = `GET) ?(version = `HTTP_1_1) ?encoding
     ?(headers = Header.init ()) ?(absolute_form = false) uri =
+  let method_name = Http.Method.to_string meth in
+  if not (Http.Private.Syntax.is_method method_name) then
+    invalid_arg (Printf.sprintf "Invalid HTTP method: %S" method_name);
   let port () =
     match Uri.port uri with
     | Some p -> ":" ^ string_of_int p
@@ -81,8 +84,13 @@ let make ?(meth = `GET) ?(version = `HTTP_1_1) ?encoding
   in
   let headers =
     match encoding with
-    | None -> headers
-    | Some encoding -> Header.add_transfer_encoding headers encoding
+    | Some encoding ->
+        (* Raises [Invalid_argument] when the framing headers are malformed. *)
+        Header.add_transfer_encoding headers encoding
+    | None -> (
+        match Header.get_transfer_encoding_result headers with
+        | Ok _ -> headers
+        | Error message -> invalid_arg message)
   in
   { headers; meth; resource; version }
 

@@ -3,7 +3,11 @@
 - http, cohttp: reject invalid request methods, request targets, and header
   fields during parsing and serialisation. Response parsing now reports
   malformed status codes and header blocks as invalid instead of raising or
-  accepting a partial header block.
+  accepting a partial header block. `Http.Header` now validates field syntax
+  in every constructor (`add`, `replace`, `of_list`, `map`, ...) and raises
+  `Invalid_argument` there, so a `Header.t` can always be serialised safely;
+  `Request.make` and `Response.make` in both `http` and `cohttp` likewise
+  reject malformed or conflicting framing headers at construction.
 
 - http: consistently read the empty CRLF line that terminates a header block
   when it crosses a byte-buffer refill boundary.

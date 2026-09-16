@@ -180,6 +180,28 @@ let invalid_outbound_framing () =
       [ ("transfer-encoding", "chunked"); ("content-length", "1") ];
     ]
 
+let make_rejects_invalid_framing () =
+  List.iter
+    (fun (headers, status) ->
+      let headers = Header.of_list headers in
+      let rejected f =
+        match f () with exception Invalid_argument _ -> true | _ -> false
+      in
+      Alcotest.(check bool) "make rejects malformed framing" true
+        (rejected (fun () ->
+             Cohttp.Response.make ~status ~headers () |> ignore));
+      Alcotest.(check bool) "make ~encoding rejects malformed framing" true
+        (rejected (fun () ->
+             Cohttp.Response.make ~status ~encoding:Cohttp.Transfer.Chunked
+               ~headers ()
+             |> ignore)))
+    [
+      ([ ("content-length", "-1") ], `OK);
+      ([ ("transfer-encoding", "gzip") ], `OK);
+      ([ ("transfer-encoding", "chunked"); ("content-length", "1") ], `OK);
+      ([ ("content-length", "-1") ], `No_content);
+    ]
+
 let () =
   Alcotest.run "test_response"
     [
@@ -212,5 +234,8 @@ let () =
           ( "reject invalid outbound framing",
             `Quick,
             invalid_outbound_framing );
+          ( "make rejects invalid framing",
+            `Quick,
+            make_rejects_invalid_framing );
         ] );
     ]

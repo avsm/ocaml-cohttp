@@ -48,12 +48,11 @@ let content_length_tests =
           Request.make ~meth
             ~headers:(Header.of_list [ ("Content-Length", len) ])
             "p"
-          |> Request.content_length
         with
-        | Some _ -> false
-        | None -> true)
+        | exception Invalid_argument _ -> true
+        | (_ : Request.t) -> false)
     |> List.for_all Fun.id
-    |> aeb "content_length t = None" true
+    |> aeb "make rejects an invalid content_length" true
   in
 
   let method_ () =

@@ -432,25 +432,65 @@ let clean_dup_many_distinct_headers () =
   in
   aei "clean_dup handles many distinct headers" size (List.length headers)
 
-let serialization_rejects_invalid_syntax () =
-  let rejects name headers serialize =
+let constructors_reject_invalid_syntax () =
+  let rejects name construct =
     Alcotest.check Alcotest.bool name true
-      (match serialize headers with
+      (match construct () with
+      | exception Invalid_argument _ -> true
+      | (_ : H.t) -> false)
+  in
+  let valid = H.of_list [ ("Host", "example.com") ] in
+  List.iter
+    (fun (name, k, v) ->
+      rejects (name ^ " of_list") (fun () -> H.of_list [ (k, v) ]);
+      rejects (name ^ " of_list_rev") (fun () -> H.of_list_rev [ (k, v) ]);
+      rejects (name ^ " init_with") (fun () -> H.init_with k v);
+      rejects (name ^ " add") (fun () -> H.add valid k v);
+      rejects (name ^ " add_list") (fun () -> H.add_list valid [ (k, v) ]);
+      rejects (name ^ " add_multi") (fun () -> H.add_multi valid k [ v ]);
+      rejects (name ^ " replace") (fun () -> H.replace valid k v);
+      rejects (name ^ " update") (fun () ->
+          H.update valid k (fun _ -> Some v));
+      rejects (name ^ " update_all") (fun () ->
+          H.update_all valid k (fun _ -> [ v ]));
+      (* [map] keeps the existing names, so only bad values can reach it. *)
+      if not (Http.Private.Syntax.is_field_value v) then
+        rejects (name ^ " map") (fun () -> H.map (fun _ _ -> v) valid))
+    [
+      ("empty field name", "", "value");
+      ("invalid field name", "Bad Name", "value");
+      ("CR in field value", "X-Test", "a\rb");
+      ("LF in field value", "X-Test", "a\nb");
+      ("NUL in field value", "X-Test", "a\000b");
+    ]
+
+let make_rejects_invalid_framing () =
+  let rejects name construct =
+    Alcotest.check Alcotest.bool name true
+      (match construct () with
       | exception Invalid_argument _ -> true
       | _ -> false)
   in
   List.iter
     (fun (name, headers) ->
-      rejects (name ^ " to_string") headers H.to_string;
-      rejects (name ^ " to_lines") headers H.to_lines;
-      rejects (name ^ " to_frames") headers H.to_frames)
+      let headers = H.of_list headers in
+      rejects (name ^ " Request.make") (fun () ->
+          Http.Request.make ~headers "/" |> ignore);
+      rejects (name ^ " Response.make") (fun () ->
+          Http.Response.make ~headers () |> ignore))
     [
-      ("empty field name", H.of_list [ ("", "value") ]);
-      ("invalid field name", H.of_list [ ("Bad Name", "value") ]);
-      ("CR in field value", H.of_list [ ("X-Test", "a\rb") ]);
-      ("LF in field value", H.of_list [ ("X-Test", "a\nb") ]);
-      ("NUL in field value", H.of_list [ ("X-Test", "a\000b") ]);
-    ]
+      ("negative content length", [ ("content-length", "-1") ]);
+      ( "conflicting content lengths",
+        [ ("content-length", "1"); ("content-length", "2") ] );
+      ("unsupported transfer coding", [ ("transfer-encoding", "gzip") ]);
+      ( "transfer encoding with content length",
+        [ ("transfer-encoding", "chunked"); ("content-length", "1") ] );
+    ];
+  let headers = H.of_list [ ("content-length", "3") ] in
+  Alcotest.check Alcotest.bool "valid framing is accepted" true
+    (Http.Request.make ~headers "/" |> ignore;
+     Http.Response.make ~headers () |> ignore;
+     true)
 
 let large_header () =
   let sz = 1024 * 1024 * 100 in
@@ -490,9 +530,10 @@ let tests =
       ("truncated content range", `Quick, truncated_content_range);
       ("clean duplicate headers", `Quick, clean_dup_tests);
       ("clean many distinct headers", `Slow, clean_dup_many_distinct_headers);
-      ( "serialization rejects invalid syntax",
+      ( "constructors reject invalid syntax",
         `Quick,
-        serialization_rejects_invalid_syntax );
+        constructors_reject_invalid_syntax );
+      ("make rejects invalid framing", `Quick, make_rejects_invalid_framing);
     ]
     @
     if Sys.word_size = 64 then [ ("large header", `Slow, large_header) ] else []
