@@ -75,13 +75,22 @@ module Body_builder (P : Params) = struct
     let pos = ref 0 in
     let chunkerizer () =
       if !pos = body_len then Lwt.return C.Transfer.Done
-      else if !pos + P.chunk_size >= body_len then (
+      else if P.chunk_size >= body_len - !pos then (
         let str = text##(substring_toEnd !pos) in
         pos := body_len;
         Lwt.return (C.Transfer.Final_chunk (P.convert_body_string str)))
       else
-        let str = text##(substring !pos (!pos + P.chunk_size)) in
-        pos := !pos + P.chunk_size;
+        (* A responseText substring must not split a UTF-16 surrogate pair. *)
+        let stop = !pos + P.chunk_size in
+        let code i = int_of_float (Js.float_of_number (text##charCodeAt i)) in
+        let high = code (stop - 1) and low = code stop in
+        let stop =
+          if high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff
+          then stop + 1
+          else stop
+        in
+        let str = text##(substring !pos stop) in
+        pos := stop;
         Lwt.return (C.Transfer.Chunk (P.convert_body_string str))
     in
     if body_len = 0 then CLB.empty
@@ -94,7 +103,7 @@ module Body_builder (P : Params) = struct
     let pos = ref 0 in
     let chunkerizer () =
       if !pos = body_len then Lwt.return C.Transfer.Done
-      else if !pos + P.chunk_size >= body_len then (
+      else if P.chunk_size >= body_len - !pos then (
         let str = string_of_uint8array u8a !pos (body_len - !pos) in
         pos := body_len;
         Lwt.return (C.Transfer.Final_chunk str))
@@ -140,6 +149,19 @@ module Body_builder (P : Params) = struct
       | false -> respText ()
     in
     get b
+
+  let response xml =
+    if xml##.status = 0 then Lwt.fail_with "XMLHttpRequest failed"
+    else
+      let body = construct_body xml in
+      let channel =
+        String_io.open_in (Js.to_string xml##getAllResponseHeaders)
+      in
+      Header_io.parse channel >|= fun headers ->
+      (* XHR has already decoded the body. How we expose it to the caller
+         says nothing about the framing headers sent by the server. *)
+      let status = C.Code.status_of_code xml##.status in
+      (Http.Response.make ~status ~headers (), body)
 end
 
 module Make_api (X : sig
@@ -217,7 +239,7 @@ module Make_client_async (P : Params) = Make_api (struct
     xml##.withCredentials := Js.bool P.with_credentials;
     if Lazy.force xhr_response_supported then
       xml##.responseType := Js.string "arraybuffer";
-    let (res : (Http.Response.t Lwt.t * CLB.t) Lwt.t), wake = Lwt.task () in
+    let res, wake = Lwt.task () in
     let () =
       xml##(_open
               (Js.string (C.Code.string_of_method meth))
@@ -241,38 +263,10 @@ module Make_client_async (P : Params) = Make_api (struct
     xml##.onreadystatechange :=
       Js.wrap_callback (fun _ ->
           match xml##.readyState with
-          | XmlHttpRequest.DONE -> (
-              try
-                let body = Bb.construct_body xml in
-                (* Note; a type checker subversion seems to be possible here (4.01.0).
-                 * Remove the type constraint on Lwt.task above and return any old
-                 * guff here.  It'll compile and crash in the browser! *)
-                (* (re-)construct the response *)
-                let resp_headers = Js.to_string xml##getAllResponseHeaders in
-                let channel = String_io.open_in resp_headers in
-                let response =
-                  Lwt.(
-                    Header_io.parse channel >|= fun resp_headers ->
-                    Cohttp.Response.make ~version:`HTTP_1_1
-                      ~status:(C.Code.status_of_code xml##.status)
-                      ~encoding:(CLB.transfer_encoding body)
-                      ~headers:resp_headers ())
-                in
-                Lwt.wakeup wake (response, body)
-              with
-              | e
-              (* If we exhaust the stack, it is possible that
-                 Lwt.wakeup just above marks the promise as
-                 completed, but raises Stack_overflow while
-                 running the promise callbacks. In this case
-                 waking calling wakeup_exn on the already
-                 completed promise would raise an Invalid_arg
-                 exception, so although the promise is in a
-                 really bad state we may as well let the actual
-                 Stack_overflow exception go through. *)
-              when Lwt.state res = Lwt.Sleep
-              ->
-                Lwt.wakeup_exn wake e)
+          | XmlHttpRequest.DONE when Lwt.is_sleeping res -> (
+              match Bb.response xml with
+              | response -> Lwt.wakeup wake response
+              | exception exn -> Lwt.wakeup_exn wake exn)
           | _ -> ());
 
     (* perform call *)
@@ -288,10 +282,7 @@ module Make_client_async (P : Params) = Make_api (struct
           Lwt.return (xml##send (Js.Opt.return (Obj.magic bs))))
     >>= fun () ->
     Lwt.on_cancel res (fun () -> xml##abort);
-    (* unwrap the response *)
-    Lwt.(
-      res >>= fun (r, b) ->
-      r >>= fun r -> Lwt.return (r, b))
+    res >>= Fun.id
 end)
 
 module Make_client_sync (P : Params) = Make_api (struct
@@ -330,31 +321,19 @@ module Make_client_sync (P : Params) = Make_api (struct
           CLB.to_string body >|= fun body ->
           let bs = binary_string body in
           xml##(send (Js.Opt.return (Obj.magic bs))))
-    >>= fun _body ->
-    let body = Bb.construct_body xml in
-    (* (re-)construct the response *)
-    let resp_headers = Js.to_string xml##getAllResponseHeaders in
-    Header_io.parse (String_io.open_in resp_headers) >>= fun resp_headers ->
-    let response =
-      Response.make ~version:`HTTP_1_1
-        ~status:(Cohttp.Code.status_of_code xml##.status)
-        ~encoding:(CLB.transfer_encoding body)
-        ~headers:resp_headers ()
-    in
-
-    Lwt.return (response, body)
+    >>= fun _body -> Bb.response xml
 end)
 
 module Client = Make_client_async (struct
   let chunked_response = true
   let chunk_size = 128 * 1024
-  let convert_body_string = Js.to_bytestring
+  let convert_body_string = Js.to_string
   let with_credentials = false
 end)
 
 module Client_sync = Make_client_sync (struct
   let chunked_response = false
   let chunk_size = 0
-  let convert_body_string = Js.to_bytestring
+  let convert_body_string = Js.to_string
   let with_credentials = false
 end)
