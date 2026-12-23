@@ -43,26 +43,26 @@ module type Params = sig
 end
 
 (** Build an asynchronous engine with chunked/unchucked response data treated as
-    raw bytes or UTF.
+    raw bytes or UTF. A request that completes with status zero fails with
+    [Failure].
 
     @raise Invalid_argument
       if [chunked_response] is [true] and [chunk_size] is not positive. *)
 module Make_client_async (_ : Params) : Cohttp_lwt.S.Client
 
 (** Build a synchronous engine with chunked/unchucked response data treated as
-    raw bytes or UTF.
+    raw bytes or UTF. A request that completes with status zero fails with
+    [Failure].
 
     @raise Invalid_argument
       if [chunked_response] is [true] and [chunk_size] is not positive. *)
 module Make_client_sync (_ : Params) : Cohttp_lwt.S.Client
 
 module Client : Cohttp_lwt.S.Client
-(** The [Client] module implements an HTTP client interface using asynchronous
-    XmlHttpRequests. The response body is returned in chucked form with 128Kb /
-    chunk. Body data is treated as raw bytes. withCredentials property of XHR is
-    set to false. *)
+(** Asynchronous XHR with 128 KiB chunks and credentials disabled. Binary
+    responses preserve the original bytes. The [responseText] fallback encodes
+    JavaScript text as UTF-8. *)
 
 module Client_sync : Cohttp_lwt.S.Client
-(** The [Client_sync] module implements an HTTP client interface using
-    synchronous XmlHttpRequests. The response is not chunked and treated as raw
-    bytes. withCredentials property of XHR is set to false. *)
+(** Synchronous XHR with the same conversion policy as [Client], returning the
+    whole body at once. *)

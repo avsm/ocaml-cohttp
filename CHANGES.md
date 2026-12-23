@@ -66,6 +66,10 @@
   fail with `Failure` because the server may have processed the request.
   `Connection_cache` no longer retries these requests. (#1159, #1186 @avsm)
 
+- cohttp-lwt-jsoo fails requests when XHR reports status zero, preserves
+  the received framing headers and encodes the default `responseText`
+  fallback as UTF-8, including characters spanning a chunk boundary.
+
 - cohttp-lwt-jsoo: `Make_client_async` and `Make_client_sync` raise
   `Invalid_argument` if `chunked_response` is `true` and `chunk_size` is zero
   or negative. Such clients used to loop forever on non-empty response
